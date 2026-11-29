@@ -154,8 +154,11 @@ func (s *Server) handleDownloadIndex(w http.ResponseWriter, r *http.Request) {
 		b.WriteString("<p>在 PowerShell 里执行这一行。脚本会判定架构、下载并校验、登记设备、")
 		b.WriteString("注册计划任务，装到 <code>%LOCALAPPDATA%\\Programs\\dec</code>，不需要管理员权限：</p>")
 		b.WriteString("<pre>iwr -useb https://" + htmlEscape(host) + "/install.ps1 | iex</pre>")
-		b.WriteString("<p class=\"muted\">登记由脚本引导完成；首台设备先执行 ")
-		b.WriteString("<code>$env:DEC_INITIALIZE=1</code> 再运行上面的命令。</p>")
+		b.WriteString("<p class=\"muted\">脚本会在 PowerShell 里询问 Bitwarden 邮箱、主密码与两步验证码，")
+		b.WriteString("由 <code>dec-agent</code> 完成登记；主密码走环境变量，不进命令行参数。")
+		b.WriteString("不想让脚本接触凭据，可设 <code>$env:DEC_WEB_ENROLL=1</code>，")
+		b.WriteString("服务起来后打开 <code>http://127.0.0.1:43679/</code> 的「设备登记」卡片。")
+		b.WriteString("首台设备先执行 <code>$env:DEC_INITIALIZE=1</code>。</p>")
 	}
 
 	b.WriteString("<h2>登记</h2>")

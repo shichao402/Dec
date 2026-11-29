@@ -36,7 +36,7 @@ iwr -useb https://dec.firoyang.com/install.ps1 | iex
 
 两个脚本都由服务端自托管，与二进制同源，装客户端不依赖 GitHub 可达。它们做同样几件事：判定系统与架构、比对本机与服务端要求的版本、下载代理与托盘并校验 sha256、配置服务地址、引导登记、注册服务与自启、最后确认代理在线。装到 `~/.local/bin` 或 `%LOCALAPPDATA%\Programs\dec`，全程不需要 sudo 或管理员权限。
 
-登记需要 Bitwarden 邮箱、主密码和两步验证码，由 `dec-agent` 直接向终端读取，不经过脚本，也不进命令行参数。脚本默认按「已有一台设备」处理；只有当这台是本服务的第一台设备时，先执行 `export DEC_INITIALIZE=1`（Windows 用 `$env:DEC_INITIALIZE=1`）再运行安装命令。
+登记需要 Bitwarden 邮箱、主密码和两步验证码。macOS / Linux 由 `dec-agent` 直接向终端读取；Windows 上代理是 GUI 子系统程序、启动时没有控制台，所以安装脚本在 PowerShell 里收集后传给 `dec-agent`：主密码走 `DEC_BW_PASSWORD` 环境变量（绝不进命令行参数），邮箱和 2FA 走 `--email` / `--totp`。不想让脚本接触凭据时，设 `DEC_WEB_ENROLL=1`，装完服务后打开 `http://127.0.0.1:43679/` 在「设备登记」卡片里完成（失败原因直接在浏览器里显示）。脚本默认按「已有一台设备」处理；只有第一台设备才需要 `export DEC_INITIALIZE=1`（Windows 用 `$env:DEC_INITIALIZE=1`）。
 
 代理装在用户级位置，不需要管理员权限：
 

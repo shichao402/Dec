@@ -9,10 +9,17 @@
 #   DEC_AGENT_NAME      device name, default %COMPUTERNAME%
 #   DEC_NONINTERACTIVE  set to 1 to skip enrollment (no TTY)
 #   DEC_INITIALIZE      set to 1 to use initialize instead of enroll (first device only)
+#   DEC_WEB_ENROLL      set to 1 to skip CLI enrollment and use the local page instead
 #
-# The script does five things: download and verify the agent and tray, stop old
-# instances, replace the binaries, configure the service URL and enroll, and
-# register the scheduled task and tray auto-start.
+# The script downloads and verifies the agent and tray, replaces the binaries,
+# configures the service URL, enrolls the device, registers the scheduled task
+# and tray auto-start, and verifies.
+#
+# On Windows dec-agent.exe is a GUI-subsystem binary with no console at startup,
+# so it cannot reliably prompt for credentials from inside this script. The
+# installer collects them and passes them to the child instead (master password
+# via DEC_BW_PASSWORD, never a command-line argument). See the enrollment
+# block below for the full reasoning.
 #
 # WHY THIS FILE MUST STAY PURE ASCII - do not add non-ASCII characters, not even
 # in comments:
@@ -388,18 +395,31 @@ function Invoke-Install {
         Write-Ok "This device is already enrolled; skipping enrollment"
     } elseif ($env:DEC_NONINTERACTIVE -eq "1") {
         Write-Warn "Non-interactive mode, skipping enrollment. Run later: dec-agent enroll --name $deviceName"
+    } elseif ($env:DEC_WEB_ENROLL -eq "1") {
+        Write-Step "Device enrollment"
+        Write-Host "  Finish in the local page once the service is up: http://127.0.0.1:43679/" -ForegroundColor DarkGray
+        Write-Host "  Use the Device enrollment card (Bitwarden email, master password, 2FA)." -ForegroundColor DarkGray
     } else {
         Write-Step "Enrolling this device"
-        Write-Host "  You will need your Bitwarden email, master password and 2FA code." -ForegroundColor DarkGray
+        Write-Host "  Bitwarden email, master password and 2FA code are collected here." -ForegroundColor DarkGray
+        Write-Host "  The master password travels in an environment variable, never a CLI argument." -ForegroundColor DarkGray
 
-        # Credentials are collected here and passed down through the environment:
-        # under `iex` the script itself owns stdin, so dec-agent reading stdin
-        # would hit EOF immediately. The master password travels as an env var
-        # rather than a command-line argument to keep it out of process listings.
+        # dec-agent.exe is a GUI-subsystem binary (-H windowsgui): at startup it
+        # has no console, and collectCreds() only attaches to one when a
+        # credential is missing (ensureConsole -> AttachConsole + rebuilt std
+        # handles). That path breaks under `iwr | iex`, where stdin is the
+        # download pipeline, and races with PowerShell for keystrokes.
         #
-        # The console itself is interactive, so Read-Host gets real input; the
-        # password is held as a SecureString and converted to plain text only to
-        # hand it to the child process, then cleared at once.
+        # Supplying all three credentials here means collectCreds() never needs
+        # a console: the child is just a non-interactive request. This is the
+        # documented script path (DEC_BW_PASSWORD + --email/--totp in
+        # cmd/dec-agent). The original installer failed only because it called
+        # the child without a pipeline: PowerShell does not wait for a
+        # GUI-subsystem child and leaves $LASTEXITCODE untouched.
+        #
+        # A blank line on stdin covers machines without 2FA: collectCreds()
+        # asks for the optional code and reads EOF instead of a console.
+
         $bwEmail = Read-Host "  Bitwarden email"
         $bwPassword = Read-Host "  Bitwarden master password" -AsSecureString
         $bwTotp = Read-Host "  2FA code (leave blank if not configured)"
@@ -410,12 +430,38 @@ function Invoke-Install {
         # The first device uses initialize: a fresh service has no root key yet,
         # so enroll could only fail.
         $sub = if ($env:DEC_INITIALIZE -eq "1") { "initialize" } else { "enroll" }
+
+        $enrollArgs = @($sub, "--email", $bwEmail, "--name", $deviceName)
+        if ($bwTotp) { $enrollArgs += @("--totp", $bwTotp) }
+
         try {
             $env:DEC_BW_PASSWORD = $plain
-            & $agentExe $sub --email $bwEmail --totp $bwTotp --name $deviceName
-            if ($LASTEXITCODE -ne 0) {
-                Write-Warn "Enrollment did not finish. Rerun later: dec-agent $sub --name $deviceName"
+
+            # The pipeline makes PowerShell wait for the process and set
+            # $LASTEXITCODE. stderr is merged so the server's real error is
+            # visible; PS 5.1 turns native stderr into a terminating error
+            # under Stop, so relax it for this one call and render the records
+            # as plain text (no script-position noise).
+            $oldEap = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            try {
+                "" | & $agentExe @enrollArgs 2>&1 |
+                    ForEach-Object { $_.ToString() } | Out-Host
+                $enrollExit = $LASTEXITCODE
+            } finally {
+                $ErrorActionPreference = $oldEap
+            }
+
+            if ($enrollExit -ne 0) {
+                Write-Warn "Enrollment failed (exit $enrollExit); see the error above."
+                Write-Host "  Fallback: http://127.0.0.1:43679/ -> Device enrollment card." -ForegroundColor DarkGray
+            } elseif (-not (Test-Enrolled -StateDir $stateDir)) {
+                # An exit code is not proof: the identity file is what the
+                # running service actually reads.
+                Write-Warn "Enrollment exited cleanly but wrote no device identity."
+                Write-Host "  Fallback: http://127.0.0.1:43679/ -> Device enrollment card." -ForegroundColor DarkGray
             } else {
+                Write-Ok "Device enrolled"
                 $enrolled = $true
             }
         } catch {
@@ -423,6 +469,7 @@ function Invoke-Install {
         } finally {
             Remove-Item Env:\DEC_BW_PASSWORD -ErrorAction SilentlyContinue
             $plain = $null
+            if ($bwPassword) { $bwPassword.Dispose() }
         }
     }
 
@@ -435,10 +482,12 @@ function Invoke-Install {
     # The tray is optional, so when it is missing we say --no-tray outright:
     # otherwise install would fail to find dec-tray and merely warn, which reads
     # as an unexpected failure rather than a declared choice.
+    # Same GUI-subsystem rule as enrollment: pipe stdout so PowerShell actually
+    # waits for install to finish before we go on to verify the service.
     if (Test-Path $trayExe) {
-        & $agentExe install --binary $agentExe --tray $trayExe
+        & $agentExe install --binary $agentExe --tray $trayExe | Out-Host
     } else {
-        & $agentExe install --binary $agentExe --no-tray
+        & $agentExe install --binary $agentExe --no-tray | Out-Host
     }
     if ($LASTEXITCODE -ne 0) {
         Fail-Install "Failed to register the system service"
@@ -446,11 +495,12 @@ function Invoke-Install {
 
     # ---- 6. Verify -----------------------------------------------------
     Write-Step "Verifying"
+    $statusUrl = "http://127.0.0.1:43679/api/status"
     $deadline = (Get-Date).AddSeconds(40)
     $status = $null
     while ((Get-Date) -lt $deadline) {
         try {
-            $status = Invoke-RestMethod -Uri "http://127.0.0.1:43679/api/status" -TimeoutSec 3
+            $status = Invoke-RestMethod -Uri $statusUrl -TimeoutSec 3
             break
         } catch {
             Start-Sleep -Seconds 2
@@ -461,14 +511,33 @@ function Invoke-Install {
         Fail-Install "The local page is not responding yet; the service may still be starting. Logs: $(Join-Path $env:LOCALAPPDATA 'dec-agent\logs')"
     }
 
+    # `aligned` is set by the agent's first handshake with the server and starts
+    # out false. A status reply obtained right after startup therefore says
+    # "out of sync" even when the version is exactly the required one. Give the
+    # handshake a few seconds before treating false as a real mismatch.
+    $settleDeadline = (Get-Date).AddSeconds(15)
+    while (($status.aligned -ne $true) -and ((Get-Date) -lt $settleDeadline)) {
+        Start-Sleep -Seconds 1
+        try {
+            $status = Invoke-RestMethod -Uri $statusUrl -TimeoutSec 3
+        } catch {
+            # Keep the previous snapshot and try again.
+        }
+    }
+
     Write-Ok "Agent is online, service URL $($status.server_url)"
     if ($status.device_id) {
         Write-Ok "Device $($status.device_id)"
     } else {
-        Write-Warn "Device not enrolled yet; run dec-agent enroll --name $deviceName to finish"
+        # Live state from /api/status, not a cached install result: an empty
+        # device_id means identity/identity.json is still missing.
+        Write-Warn "Device not enrolled yet; rerun this installer or: dec-agent enroll --name $deviceName"
+        Write-Host "  Or open http://127.0.0.1:43679/ and use the Device enrollment card (shows the real error)." -ForegroundColor DarkGray
     }
-    if ($status.aligned -eq $false) {
-        Write-Warn "Agent version is out of sync with the server; rerun this script to upgrade"
+    if ($status.required -and $status.version -and ($status.version -ne $status.required)) {
+        Write-Warn "Agent $($status.version) does not match the server's required $($status.required); rerun this script to upgrade"
+    } elseif ($status.aligned -eq $false) {
+        Write-Warn "Agent has not completed its first handshake yet; see $(Join-Path $env:LOCALAPPDATA 'dec-agent\logs\agent.log')"
     }
 
     Write-Host ""
