@@ -64,6 +64,37 @@ function Write-Fail {
     Write-Host "  XX  $Message" -ForegroundColor Red
 }
 
+# Fail-Install prints the error and throws. It must not call `exit`:
+# this script is delivered by `iwr ... | iex`, and `exit` terminates the
+# whole PowerShell host. A window opened just to run the one-liner then
+# disappears, so the failure is gone before anyone can read it.
+function Fail-Install {
+    param([string]$Message)
+    Write-Fail $Message
+    throw $Message
+}
+
+# Wait-ForEnter keeps the window open after success or failure.
+#
+# Skip the wait when DEC_NONINTERACTIVE=1 or stdin is not a console, so CI
+# and `powershell -File` in a pipe still return. An interactive one-liner
+# must sit here until the user presses Enter.
+function Wait-ForEnter {
+    if ($env:DEC_NONINTERACTIVE -eq "1") { return }
+    try {
+        if ([Console]::IsInputRedirected) { return }
+    } catch {
+        # Older hosts lack IsInputRedirected; fall through and wait.
+    }
+    Write-Host ""
+    Write-Host "Press Enter to finish."
+    try {
+        [void][Console]::ReadLine()
+    } catch {
+        try { Read-Host | Out-Null } catch {}
+    }
+}
+
 # Get-Platform returns windows-amd64 or windows-arm64.
 #
 # [Environment]::Is64BitOperatingSystem only answers "is it 64-bit" and cannot
@@ -83,8 +114,7 @@ function Get-Platform {
         "AMD64" { return "windows-amd64" }
         "ARM64" { return "windows-arm64" }
         default {
-            Write-Fail "Unsupported architecture: '$arch' (64-bit Windows required)"
-            exit 1
+            Fail-Install "Unsupported architecture: '$arch' (64-bit Windows required)"
         }
     }
 }
@@ -165,8 +195,7 @@ function Save-Verified {
             Write-Fail "Checksum mismatch: $Url"
             Write-Fail "  expected sha256: $expected"
             Write-Fail "  actual sha256:   $actual"
-            Write-Fail "The file was deleted. Do not run binaries from unknown sources; contact the maintainer if the release is broken."
-            exit 1
+            Fail-Install "The file was deleted. Do not run binaries from unknown sources; contact the maintainer if the release is broken."
         }
         Write-Ok "Verified: $(Split-Path -Leaf $Dest)"
     } else {
@@ -182,11 +211,16 @@ function Save-Verified {
 # Windows cannot replace a running exe (file lock), so it must be stopped before
 # upgrading. `schtasks /End` is the graceful path; leftovers are then killed,
 # otherwise Move-Item fails.
+#
+# Query/End run inside cmd.exe so their stderr never reaches PowerShell.
+# With $ErrorActionPreference = Stop, Windows PowerShell 5.1 treats native
+# stderr as a terminating error even when redirected (`*> $null`). A missing
+# task (fresh install, or after uninstall) then aborts the whole installer.
 function Stop-Existing {
     foreach ($task in @("DecTray", "DecAgent")) {
-        & schtasks.exe /Query /TN $task *> $null
+        cmd.exe /c "schtasks /Query /TN `"$task`" >nul 2>&1"
         if ($LASTEXITCODE -eq 0) {
-            & schtasks.exe /End /TN $task *> $null
+            cmd.exe /c "schtasks /End /TN `"$task`" >nul 2>&1"
             Write-Ok "Stopped scheduled task $task"
         }
     }
@@ -237,8 +271,7 @@ function Invoke-Install {
     Write-Host ""
 
     if ($PSVersionTable.PSVersion.Major -lt 5) {
-        Write-Fail "PowerShell 5.0 or newer is required, found $($PSVersionTable.PSVersion)"
-        exit 1
+        Fail-Install "PowerShell 5.0 or newer is required, found $($PSVersionTable.PSVersion)"
     }
 
     $platform = Get-Platform
@@ -289,7 +322,7 @@ function Invoke-Install {
             Write-Fail "Failed to download the agent: $($_.Exception.Message)"
             Write-Fail "If this machine uses a proxy, set `$env:HTTPS_PROXY and retry"
             Remove-Item -Recurse -Force $staging -ErrorAction SilentlyContinue
-            exit 1
+            throw
         }
 
         # The tray is a visibility-only component: a release without a tray
@@ -320,15 +353,14 @@ function Invoke-Install {
             } catch {
                 Write-Fail "Failed to replace $name (may still be in use): $($_.Exception.Message)"
                 Write-Fail "Sign out and back in, then run this script again"
-                exit 1
+                throw
             }
         }
         Remove-Item -Recurse -Force $staging -ErrorAction SilentlyContinue
 
         $installed = Get-InstalledVersion -Exe $agentExe
         if (-not $installed) {
-            Write-Fail "dec-agent.exe cannot be executed after install; antivirus may be blocking it"
-            exit 1
+            Fail-Install "dec-agent.exe cannot be executed after install; antivirus may be blocking it"
         }
         Write-Ok "Installed $installed ($($replaced -join ', '))"
     }
@@ -347,8 +379,7 @@ function Invoke-Install {
     # only clears it and demands re-enrollment when the URL actually differs.
     & $agentExe configure --url $baseUrl | Out-Null
     if ($LASTEXITCODE -ne 0) {
-        Write-Fail "Failed to configure the service URL"
-        exit 1
+        Fail-Install "Failed to configure the service URL"
     }
     Write-Ok "Service URL $baseUrl"
 
@@ -410,8 +441,7 @@ function Invoke-Install {
         & $agentExe install --binary $agentExe --no-tray
     }
     if ($LASTEXITCODE -ne 0) {
-        Write-Fail "Failed to register the system service"
-        exit 1
+        Fail-Install "Failed to register the system service"
     }
 
     # ---- 6. Verify -----------------------------------------------------
@@ -428,8 +458,7 @@ function Invoke-Install {
     }
 
     if (-not $status) {
-        Write-Warn "The local page is not responding yet; the service may still be starting. Logs: $(Join-Path $env:LOCALAPPDATA 'dec-agent\logs')"
-        exit 1
+        Fail-Install "The local page is not responding yet; the service may still be starting. Logs: $(Join-Path $env:LOCALAPPDATA 'dec-agent\logs')"
     }
 
     Write-Ok "Agent is online, service URL $($status.server_url)"
@@ -455,5 +484,6 @@ try {
 } catch {
     Write-Fail "Install failed: $($_.Exception.Message)"
     Write-Fail "At: $($_.InvocationInfo.PositionMessage)"
-    exit 1
+} finally {
+    Wait-ForEnter
 }

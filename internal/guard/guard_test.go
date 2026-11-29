@@ -945,6 +945,32 @@ func TestInstallScriptIsASCII(t *testing.T) {
 	}
 }
 
+// TestInstallScriptDoesNotExitHost 守住 Windows 安装脚本不调用 exit。
+//
+// 脚本经 `iwr ... | iex` 在当前 PowerShell 会话里执行。`exit` 会结束整个
+// 宿主进程，刚打开的窗口直接消失，失败原因来不及看。成功和失败都必须
+// 停在「Press Enter to finish.」，由用户关掉窗口。
+func TestInstallScriptDoesNotExitHost(t *testing.T) {
+	root := repoRoot(t)
+	data, err := os.ReadFile(filepath.Join(root, "scripts", "install-agent.ps1"))
+	if err != nil {
+		t.Fatalf("读安装脚本失败: %v", err)
+	}
+	script := string(data)
+	if regexp.MustCompile(`(?m)^\s*exit\b`).MatchString(script) {
+		t.Error("install-agent.ps1 调用了 exit；经 iwr | iex 执行时会关掉 PowerShell 窗口，失败原因看不到")
+	}
+	if !strings.Contains(script, "Press Enter to finish.") {
+		t.Error("install-agent.ps1 结束时没有等待用户按 Enter，窗口仍可能在看完输出前被关掉")
+	}
+	if !strings.Contains(script, "Wait-ForEnter") {
+		t.Error("install-agent.ps1 缺少 Wait-ForEnter；成功和失败两条路径都必须停在同一处")
+	}
+	if !strings.Contains(script, `cmd.exe /c "schtasks /Query`) {
+		t.Error("install-agent.ps1 的 schtasks 查询没有包进 cmd.exe；PS 5.1 在任务不存在时会把 stderr 当成终止错误")
+	}
+}
+
 // TestInstallScriptDownloadsRealArtifacts 守住脚本请求的产物名确实会被发布。
 //
 // release.yml 里产物名是 `dist/dec-agent-$os-$arch`（Windows 追加 .exe），
