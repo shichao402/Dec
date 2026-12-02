@@ -3,12 +3,12 @@ package agent
 import (
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
 
 	"github.com/shichao402/Dec/internal/proto"
+	"github.com/shichao402/Dec/internal/sysproc"
 )
 
 func externalTestDir(t *testing.T) string {
@@ -164,7 +164,7 @@ func TestExternalDocumentRejectsLinkedHost(t *testing.T) {
 	home, outside, other := externalTestDir(t), externalTestDir(t), externalTestDir(t)
 	link := filepath.Join(outside, ".with")
 	if runtime.GOOS == "windows" {
-		if output, err := exec.Command("cmd.exe", "/d", "/c", "mklink", "/J", link, other).CombinedOutput(); err != nil {
+		if output, err := sysproc.Command("cmd.exe", "/d", "/c", "mklink", "/J", link, other).CombinedOutput(); err != nil {
 			t.Fatalf("creating test junction: %v %s", err, output)
 		}
 		t.Cleanup(func() { _ = os.Remove(link) })
