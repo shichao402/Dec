@@ -23,14 +23,14 @@ func normalizePath(p string) string {
 	if p == "" {
 		return ""
 	}
-	if !strings.HasPrefix(p, "/") && !looksLikeWindowsAbs(p) {
+	if looksLikeWindowsAbs(p) {
+		cleaned := path.Clean(strings.ReplaceAll(p[2:], "\\", "/"))
+		return strings.ToUpper(p[:2]) + cleaned
+	}
+	if !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || strings.Contains(p, "\\") {
 		return ""
 	}
-	cleaned := path.Clean(strings.ReplaceAll(p, "\\", "/"))
-	if cleaned == "/" {
-		return ""
-	}
-	return cleaned
+	return path.Clean(p)
 }
 
 // looksLikeWindowsAbs 识别 C:/Users/... 这类绝对路径。
@@ -45,21 +45,13 @@ func looksLikeWindowsAbs(p string) bool {
 	return p[1] == ':' && (p[2] == '/' || p[2] == '\\')
 }
 
-// isUnderHome 判断项目路径是否位于用户目录之下（需求 23.4）。
-//
-// 服务端不知道各机器的 home 具体值，所以只做形状判断：
-// 必须是绝对路径、至少两级（/<home>/<project>），且不含上跳。
-// 代理会在此之上再用真实的 home 做一次校验。
-func isUnderHome(p string) bool {
+// validProjectPath 只校验绝对路径形状。项目是否存在、是否在主目录外、
+// 以及是否获得写入授权，都由目标设备的代理决定。
+func validProjectPath(p string) bool {
 	if looksLikeWindowsAbs(p) {
-		parts := strings.Split(strings.Trim(p[2:], "/"), "/")
-		return len(parts) >= 2 && !hasDotDot(parts)
+		return !hasDotDot(strings.Split(p[3:], "/"))
 	}
-	if !strings.HasPrefix(p, "/") {
-		return false
-	}
-	parts := strings.Split(strings.Trim(p, "/"), "/")
-	return len(parts) >= 2 && !hasDotDot(parts)
+	return strings.HasPrefix(p, "/") && !hasDotDot(strings.Split(p[1:], "/"))
 }
 
 func hasDotDot(parts []string) bool {

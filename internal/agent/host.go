@@ -96,8 +96,9 @@ func HostNames() []string {
 type Project struct {
 	ID   string
 	Path string
-	// Local opt-in, never serialized into the cloud project projection.
-	AllowExternalSkills bool `json:",omitempty"`
+	// An older Skill-only grant does not authorize Rules.
+	AllowExternalSkills    bool `json:",omitempty"`
+	AllowExternalDocuments bool `json:",omitempty"`
 }
 
 // Resolver 把云端的逻辑落点展开成本机绝对路径。
@@ -105,20 +106,20 @@ type Project struct {
 // 展开规则全部来自内置表与本地项目登记，云端无法影响：
 // 它能决定的只有 Root 名、Plan 和相对路径，而 Root 名必须在白名单里。
 type Resolver struct {
-	home           string
-	projects       map[string]string
-	externalSkills map[string]bool
+	home         string
+	projects     map[string]string
+	externalDocs map[string]proto.ProjectDocumentScope
 }
 
 // NewResolver 构造展开器。
 func NewResolver(home string, projects []Project) *Resolver {
 	m := make(map[string]string, len(projects))
-	external := make(map[string]bool)
+	external := make(map[string]proto.ProjectDocumentScope)
 	for _, p := range projects {
 		m[p.ID] = p.Path
-		external[p.ID] = p.AllowExternalSkills
+		external[p.ID] = p.externalScope()
 	}
-	return &Resolver{home: home, projects: m, externalSkills: external}
+	return &Resolver{home: home, projects: m, externalDocs: external}
 }
 
 // Resolve 把一条落点展开成本机绝对路径（需求 2.3）。
@@ -156,11 +157,9 @@ func (r *Resolver) Resolve(t proto.Target) (string, error) {
 			return "", fmt.Errorf("%w: 项目 %q 未在本机登记", ErrNotAllowed, t.ProjectID)
 		}
 		if err := checkProjectRoot(r.home, root); err != nil {
-			if isWithin(r.home, root) || !r.externalSkills[t.ProjectID] || !externalSkillPath(t.Path) {
-				return "", err
-			}
-			if err := validateExternalSkillRoot(root); err != nil {
-				return "", err
+			if isWithin(r.home, root) || !permitsExternalDocument(r.externalDocs[t.ProjectID], t.Path) || t.Root == RootDec ||
+				t.ProjectPath == "" || cleanPathKey(t.ProjectPath) != cleanPathKey(root) {
+				return "", fmt.Errorf("%w: 外部项目 %q 需要本机授权且只允许 Skill 或 Rule 落点", ErrNotAllowed, root)
 			}
 		}
 		if t.Path == FileMCP && dirs.projectMCP != "" {
@@ -214,9 +213,8 @@ func splitCategory(p string) (category, rest string, ok bool) {
 
 // checkAbsolute 校验删除下发里的绝对路径仍是白名单落点。
 //
-// 删除时必须按绝对路径定位（代理不保存下发清单，需求 5.2），
-// 但也正因为它来自云端，必须再验一次：路径要位于 home 或某个已登记项目之下，
-// 且不能是 home、项目根这类“整目录”本身。
+// 旧的绝对路径删除只用于用户目录内的落点。外部项目只使用本机写入凭据和
+// 当前项目的订阅目标对账，不能使用云端提供的绝对路径直接删除。
 func (r *Resolver) checkAbsolute(p string) (string, error) {
 	if !filepath.IsAbs(p) {
 		return "", fmt.Errorf("%w: 删除路径 %q 不是绝对路径", ErrNotAllowed, p)
@@ -233,12 +231,7 @@ func (r *Resolver) checkAbsolute(p string) (string, error) {
 		}
 		return clean, nil
 	}
-	root, _, err := r.openExternalSkill(clean)
-	if err != nil {
-		return "", err
-	}
-	_ = root.Close()
-	return clean, nil
+	return "", fmt.Errorf("%w: 不接受用户目录以外的绝对路径删除", ErrNotAllowed)
 }
 
 // checkProjectRoot 校验项目根是用户目录之下的绝对路径（需求 23.4）。

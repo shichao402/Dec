@@ -3,87 +3,187 @@ package agent
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/shichao402/Dec/internal/proto"
 )
 
-func TestExternalSkillApprovalIsLocalAndScoped(t *testing.T) {
-	home, outside := t.TempDir(), t.TempDir()
-	p := Project{ID: "p", Path: outside}
-	target := proto.Target{Plan: proto.PlanProject, ProjectID: p.ID, Root: "with", Path: "skills/demo/SKILL.md"}
-	file := proto.File{ID: "demo", Format: proto.FormatWhole, Targets: []proto.Target{target}, Content: "literal skill"}
-	if _, err := NewWriter(NewResolver(home, []Project{p}), home).Apply(file); !errors.Is(err, ErrNotAllowed) {
-		t.Fatalf("unapproved project wrote a Skill: %v", err)
+func externalTestDir(t *testing.T) string {
+	t.Helper()
+	p, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
-	p.AllowExternalSkills = true
+	return p
+}
+
+func TestExternalDocumentApprovalIsLocalAndScoped(t *testing.T) {
+	home, outside := externalTestDir(t), externalTestDir(t)
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", home)
+	} else {
+		t.Setenv("HOME", home)
+	}
+	p := Project{ID: "p", Path: outside}
 	state := t.TempDir()
+	if err := SaveProjects(state, []Project{p}); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("registered without approval: %v", err)
+	}
+	if err := SaveProjects(state, []Project{{ID: "p", Path: filepath.Join(outside, "missing"), AllowExternalDocuments: true}}); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("registered a nonexistent directory: %v", err)
+	}
+	p.AllowExternalDocuments = true
 	if err := SaveProjects(state, []Project{p}); err != nil {
 		t.Fatal(err)
 	}
 	local, err := LoadProjects(state)
 	if err != nil || len(local) != 1 || local[0] != p {
-		t.Fatalf("local opt-in not preserved: %+v, %v", local, err)
+		t.Fatalf("local approval not preserved: %+v, %v", local, err)
 	}
-	if projected := LocalProjects(local); len(projected) != 1 || projected[0].ID != p.ID || projected[0].Path != p.Path {
-		t.Fatalf("unexpected protocol projection: %+v", projected)
+	if projected := LocalProjects(local); len(projected) != 1 || projected[0].ExternalDocuments != "" {
+		t.Fatalf("local grant included in the generic projection: %+v", projected)
 	}
 	r := NewResolver(home, local)
 	w := NewWriter(r, home)
-	for _, path := range []string{"rules/not-a-skill.md", FileMCP, "skills/demo/../outside.md", "skills/demo/tool.exe", "skills/demo/a.md:stream"} {
-		modified := target
-		modified.Path = path
-		if _, err := r.Resolve(modified); !errors.Is(err, ErrNotAllowed) {
-			t.Fatalf("invalid external path %q accepted: %v", path, err)
+	w.SetArchiveDir(state)
+	target := proto.Target{Plan: proto.PlanProject, ProjectID: p.ID, ProjectPath: p.Path, Root: "with", Path: "rules/style.mdc"}
+	file := proto.File{ID: "style", Format: proto.FormatWhole, Targets: []proto.Target{target}, Content: "literal rule"}
+	legacy := Project{ID: p.ID, Path: p.Path, AllowExternalSkills: true}
+	if _, err := NewResolver(home, []Project{legacy}).Resolve(target); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("old skill approval also granted Rules: %v", err)
+	}
+	moved := target
+	moved.ProjectPath = filepath.Join(outside, "different")
+	if _, err := r.Resolve(moved); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("cloud changed the local binding: %v", err)
+	}
+	for _, path := range []string{FileMCP, "env/test.env", "skills/demo/../outside.md", "skills/demo/tool.exe", "skills/demo/a.md:stream", "rules/style.json"} {
+		unsafe := target
+		unsafe.Path = path
+		if _, err := r.Resolve(unsafe); !errors.Is(err, ErrNotAllowed) {
+			t.Fatalf("unsafe external path %q accepted: %v", path, err)
 		}
 	}
 	file.Secret = true
 	if _, err := w.Apply(file); !errors.Is(err, ErrNotAllowed) {
-		t.Fatalf("external secret was accepted: %v", err)
+		t.Fatalf("external secret accepted: %v", err)
 	}
 	file.Secret = false
-	res, err := w.Apply(file)
-	if err != nil || len(res.Paths) != 1 {
-		t.Fatalf("external skill was not applied: %+v, %v", res, err)
-	}
-	file.Content = "updated skill"
-	if res, err = w.Apply(file); err != nil {
-		t.Fatalf("external skill update failed: %v", err)
-	}
-	abs := filepath.Join(outside, ".with", "skills", "demo", "SKILL.md")
-	if h, err := r.hashLanding(abs, proto.FormatWhole, ""); err != nil || h != hashOf([]byte(file.Content)) {
-		t.Fatalf("external skill hash: %s, %v", h, err)
-	}
-	unrelated := filepath.Join(outside, "do-not-delete.md")
-	if err := os.WriteFile(unrelated, []byte("keep"), 0o600); err != nil {
+	abs := filepath.Join(outside, ".with", filepath.FromSlash(target.Path))
+	if err := os.MkdirAll(filepath.Dir(abs), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	file.Targets = []proto.Target{{Plan: proto.PlanUser, Path: unrelated}, {Plan: proto.PlanUser, Path: abs}}
-	if res, err := w.Remove(file); err != nil || len(res.Paths) != 1 || res.Paths[0] != abs {
-		t.Fatalf("external cleanup: %+v, %v", res, err)
+	if err := os.WriteFile(abs, []byte("manual"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(abs); !os.IsNotExist(err) {
-		t.Fatalf("skill was not removed: %v", err)
+	if _, err := w.Apply(file); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("unmanaged file overwritten: %v", err)
 	}
-	if _, err := os.Stat(unrelated); err != nil {
-		t.Fatalf("external cleanup removed a non-Skill: %v", err)
+	if _, err := w.hashLanding(file.ID, abs, file.Format, ""); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unmanaged file hashed: %v", err)
+	}
+	fileDelete := file
+	fileDelete.Targets = []proto.Target{{Plan: proto.PlanUser, Path: abs}}
+	if _, err := w.Remove(fileDelete); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(abs); err != nil || string(got) != "manual" {
+		t.Fatalf("unmanaged file lost: %q, %v", got, err)
+	}
+	if err := os.Remove(abs); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Apply(file); err != nil {
+		t.Fatal(err)
+	}
+	w = NewWriter(r, home) // Ownership survives a restart.
+	w.SetArchiveDir(state)
+	file.Content = "updated rule"
+	if _, err := w.Apply(file); err != nil {
+		t.Fatal(err)
+	}
+	if h, err := w.hashLanding(file.ID, abs, file.Format, ""); err != nil || h != hashOf([]byte(file.Content)) {
+		t.Fatalf("owned file hash: %q, %v", h, err)
+	}
+	if _, err := w.hashLanding("wrong-id", abs, file.Format, ""); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("another asset was allowed to hash this file: %v", err)
+	}
+	scope := &proto.ProjectDocuments{Projects: LocalProjects(local)}
+	if err := os.WriteFile(abs, []byte("local edit"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := w.reconcileExternalDocuments(scope); err != nil || len(removed) != 0 {
+		t.Fatalf("cleanup of edited document: %v, %v", removed, err)
+	}
+	if got, err := os.ReadFile(abs); err != nil || string(got) != "local edit" {
+		t.Fatalf("edited file lost: %q, %v", got, err)
 	}
 }
 
-func TestExternalSkillDoesNotFollowHostLinks(t *testing.T) {
-	home, outside, other := t.TempDir(), t.TempDir(), t.TempDir()
-	if err := os.Symlink(other, filepath.Join(outside, ".with")); err != nil {
-		t.Skipf("directory symlinks unavailable: %v", err)
+func TestExternalDocumentRetirementAndRevocation(t *testing.T) {
+	home, a, b := externalTestDir(t), externalTestDir(t), externalTestDir(t)
+	projects := []Project{{ID: "a", Path: a, AllowExternalDocuments: true}, {ID: "b", Path: b, AllowExternalDocuments: true}}
+	state := t.TempDir()
+	w := NewWriter(NewResolver(home, projects), home)
+	w.SetArchiveDir(state)
+	f := proto.File{ID: "asset:obsidian:skills/demo/SKILL.md", Format: proto.FormatWhole, Content: "original"}
+	for _, p := range projects {
+		f.Targets = append(f.Targets, proto.Target{Plan: proto.PlanProject, ProjectID: p.ID, ProjectPath: p.Path, Root: "with", Path: "skills/demo/SKILL.md"})
 	}
-	p := Project{ID: "p", Path: outside, AllowExternalSkills: true}
-	file := proto.File{Format: proto.FormatWhole, Targets: []proto.Target{
-		{Plan: proto.PlanProject, ProjectID: p.ID, Root: "with", Path: "skills/demo/SKILL.md"},
-	}, Content: "must not escape"}
-	if _, err := NewWriter(NewResolver(home, []Project{p}), home).Apply(file); !errors.Is(err, ErrNotAllowed) {
-		t.Fatalf("link was not blocked: %v", err)
+	if _, err := w.Apply(f); err != nil {
+		t.Fatal(err)
+	}
+	scope := &proto.ProjectDocuments{Projects: LocalProjects(projects), Files: []proto.ProjectDocument{{ID: f.ID, Targets: f.Targets[1:]}}}
+	absA := filepath.Join(a, ".with", "skills", "demo", "SKILL.md")
+	absB := filepath.Join(b, ".with", "skills", "demo", "SKILL.md")
+	w.SetArchiveDir(state)
+	if removed, err := w.reconcileExternalDocuments(scope); err != nil || len(removed) != 1 || removed[0] != absA {
+		t.Fatalf("unsubscribing only A: %+v %v", removed, err)
+	}
+	if _, err := os.Stat(absA); !os.IsNotExist(err) {
+		t.Fatalf("A still exists: %v", err)
+	}
+	w = NewWriter(NewResolver(home, projects[:1]), home)
+	w.SetArchiveDir(state)
+	if _, err := w.hashLanding(f.ID, absB, f.Format, ""); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("revoked directory remained readable: %v", err)
+	}
+	scope.Files = nil // Even a stale response after revocation cannot delete B.
+	if removed, err := w.reconcileExternalDocuments(scope); len(removed) != 0 || err != nil {
+		t.Fatalf("revoked scope was accessed: %v, %v", removed, err)
+	}
+	if got, err := os.ReadFile(absB); err != nil || string(got) != f.Content {
+		t.Fatalf("revoked file lost: %q, %v", got, err)
+	}
+}
+
+func TestExternalDocumentRejectsLinkedHost(t *testing.T) {
+	home, outside, other := externalTestDir(t), externalTestDir(t), externalTestDir(t)
+	link := filepath.Join(outside, ".with")
+	if runtime.GOOS == "windows" {
+		if output, err := exec.Command("cmd.exe", "/d", "/c", "mklink", "/J", link, other).CombinedOutput(); err != nil {
+			t.Fatalf("creating test junction: %v %s", err, output)
+		}
+		t.Cleanup(func() { _ = os.Remove(link) })
+	} else if err := os.Symlink(other, link); err != nil {
+		t.Fatal(err)
+	}
+	p := Project{ID: "p", Path: outside, AllowExternalDocuments: true}
+	f := proto.File{ID: "demo", Format: proto.FormatWhole, Content: "cannot escape", Targets: []proto.Target{
+		{Plan: proto.PlanProject, ProjectID: p.ID, ProjectPath: p.Path, Root: "with", Path: "skills/demo/SKILL.md"},
+	}}
+	w := NewWriter(NewResolver(home, []Project{p}), home)
+	w.SetArchiveDir(t.TempDir())
+	if _, err := w.Apply(f); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("host junction was not blocked: %v", err)
+	}
+	if err := validateExternalProject(link); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("project junction was not blocked: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(other, "skills")); !os.IsNotExist(err) {
-		t.Fatalf("external write escaped to a link target: %v", err)
+		t.Fatalf("external write escaped: %v", err)
 	}
 }

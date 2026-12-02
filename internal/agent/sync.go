@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sync"
 	"time"
 
@@ -25,6 +26,8 @@ type Options struct {
 	Version string
 	// StateDir 是代理的本地状态目录（身份、配置）。
 	StateDir string
+	// ReadProjects reloads the actual device registry before filesystem access.
+	ReadProjects func() ([]Project, error)
 	// DeviceName 是上报给服务端的可读名字。
 	DeviceName string
 	// HomeDir 覆盖用户目录，为空表示取当前用户的真实目录。
@@ -74,8 +77,10 @@ type Syncer struct {
 	writer   *Writer
 	resolver *Resolver
 
-	mu       sync.Mutex
-	projects []Project
+	mu sync.Mutex
+	// projectMu serializes authorization changes with on-disk sync operations.
+	projectMu sync.Mutex
+	projects  []Project
 	// checks 是上一轮云端给出的核对清单，本轮回填哈希。
 	checks []proto.ManifestEntry
 	// lastOK 是最后一次成功对账的时间，用于断连告警。
@@ -145,10 +150,32 @@ func NewSyncer(opts Options, id *IdentityStore) (*Syncer, error) {
 
 // SetProjects 更新本机项目登记投影，供落点展开使用。
 func (s *Syncer) SetProjects(projects []Project) {
+	s.projectMu.Lock()
+	defer s.projectMu.Unlock()
+	s.setProjectsLocked(projects)
+}
+
+func (s *Syncer) setProjectsLocked(projects []Project) {
 	s.mu.Lock()
+	if slices.Equal(s.projects, projects) {
+		s.mu.Unlock()
+		return
+	}
 	s.projects = append([]Project(nil), projects...)
 	s.mu.Unlock()
 	s.rebuildResolver()
+}
+
+func (s *Syncer) reloadProjectsLocked() {
+	if s.opts.ReadProjects == nil {
+		return
+	}
+	projects, err := s.opts.ReadProjects()
+	if err != nil {
+		// A missing or unreadable authority file must never preserve a stale grant.
+		projects = nil
+	}
+	s.setProjectsLocked(projects)
 }
 
 // Client 返回底层协议客户端。
@@ -370,6 +397,9 @@ func (s *Syncer) hello(ctx context.Context) (*proto.HelloResponse, error) {
 
 // syncOnce 发起一次对账并落地。
 func (s *Syncer) syncOnce(ctx context.Context) error {
+	// Hash only currently authorized files before projecting this device's scope.
+	s.projectMu.Lock()
+	s.reloadProjectsLocked()
 	s.mu.Lock()
 	checks := append([]proto.ManifestEntry(nil), s.checks...)
 	projects := append([]Project(nil), s.projects...)
@@ -377,12 +407,13 @@ func (s *Syncer) syncOnce(ctx context.Context) error {
 	s.mu.Unlock()
 
 	// 按云端上一轮给的形状现场算哈希（需求 5.2）。
-	manifest := s.projectManifest(checks)
+	manifest := s.projectManifestLocked(checks)
+	s.projectMu.Unlock()
 
 	in := proto.SyncRequest{
 		Revision:    rev,
 		Manifest:    manifest,
-		Projects:    LocalProjects(projects),
+		Projects:    s.syncProjects(projects),
 		WaitSeconds: int(s.opts.LongPoll / time.Second),
 		Roots:       CredentialRoots(),
 	}
@@ -415,13 +446,22 @@ func (s *Syncer) syncOnce(ctx context.Context) error {
 	s.checks = resp.Checks
 	s.mu.Unlock()
 
+	s.projectMu.Lock()
+	s.reloadProjectsLocked()
+	if s.writer != nil {
+		if _, err := s.writer.reconcileExternalDocuments(resp.ProjectDocuments); err != nil {
+			s.opts.Logf("清理外部项目文档: %v", err)
+		}
+	}
 	if resp.Batch == nil {
+		s.projectMu.Unlock()
 		s.markOK("")
 		s.deliverAlerts(resp.Alerts)
 		return nil
 	}
 
 	results, rev := s.applyBatch(*resp.Batch)
+	s.projectMu.Unlock()
 	s.markOK(rev)
 	s.deliverAlerts(resp.Alerts)
 
@@ -468,14 +508,36 @@ func (s *Syncer) watchLocal(ctx context.Context, checks, initial []proto.Manifes
 	}
 }
 
+func (s *Syncer) syncProjects(projects []Project) []proto.LocalProject {
+	home, err := s.opts.home()
+	out := LocalProjects(projects)
+	if err != nil {
+		return out
+	}
+	external := make(map[string]proto.ProjectDocumentScope, len(projects))
+	for _, p := range projects {
+		if !isWithin(home, p.Path) {
+			external[p.ID] = p.externalScope()
+		}
+	}
+	for i := range out {
+		out[i].ExternalDocuments = external[out[i].ID]
+	}
+	return out
+}
+
 func (s *Syncer) projectManifest(checks []proto.ManifestEntry) []proto.ManifestEntry {
-	s.mu.Lock()
-	resolver := s.resolver
-	s.mu.Unlock()
-	if resolver == nil {
+	s.projectMu.Lock()
+	defer s.projectMu.Unlock()
+	s.reloadProjectsLocked()
+	return s.projectManifestLocked(checks)
+}
+
+func (s *Syncer) projectManifestLocked(checks []proto.ManifestEntry) []proto.ManifestEntry {
+	if s.writer == nil {
 		return BuildManifest(checks)
 	}
-	return buildManifest(checks, resolver.hashLanding)
+	return buildManifest(checks, s.writer.hashLanding)
 }
 
 // hashIndex 把清单投影成 ID -> 哈希，便于比较。

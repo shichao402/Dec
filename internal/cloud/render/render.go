@@ -95,7 +95,8 @@ type Rendered struct {
 	Files []File
 	// Alerts 是本次渲染中失败但被跳过的条目。这些条目不会出现在 Files 里，
 	// 代理因此不会改动对应落点，落点保留上一次成功的内容。
-	Alerts []Alert
+	Alerts       []Alert
+	projectPaths map[string]string
 }
 
 // HashOf 返回某个条目本次渲染的内容哈希；不存在时返回空。
@@ -155,7 +156,9 @@ func (r *Renderer) RenderDevice(dev ssot.Device) (*Rendered, error) {
 		}
 		addUse(b).user = true
 	}
+	projectPaths := make(map[string]string, len(projects))
 	for _, p := range projects {
+		projectPaths[p.ID] = p.Path
 		for _, b := range p.Bundles {
 			if err := ssot.ValidateBundle(b); err != nil {
 				return nil, fmt.Errorf("项目 %s 订阅了非法 bundle: %w", projectLabel(p), err)
@@ -215,9 +218,10 @@ func (r *Renderer) RenderDevice(dev ssot.Device) (*Rendered, error) {
 				for _, pid := range u.projIDs {
 					for _, h := range hosts {
 						targets = append(targets, proto.Target{
-							Plan:      proto.PlanProject,
-							ProjectID: pid,
-							Root:      h,
+							Plan:        proto.PlanProject,
+							ProjectID:   pid,
+							ProjectPath: projectPaths[pid],
+							Root:        h,
 						})
 					}
 				}
@@ -338,7 +342,7 @@ func (r *Renderer) RenderDevice(dev ssot.Device) (*Rendered, error) {
 
 	sort.Slice(files, func(i, j int) bool { return files[i].File.ID < files[j].File.ID })
 	sort.Slice(alerts, func(i, j int) bool { return alerts[i].ID < alerts[j].ID })
-	return &Rendered{Revision: r.store.Head(), Files: files, Alerts: alerts}, nil
+	return &Rendered{Revision: r.store.Head(), Files: files, Alerts: alerts, projectPaths: projectPaths}, nil
 }
 
 // retarget 为单个 piece 生成落点。

@@ -59,10 +59,10 @@ func Detect(home string) []HostState {
 // entries 来自云端状态：它知道每个条目应该落在哪些绝对路径上。
 // 代理只算哈希，不做任何“猜路径”的动作。
 func BuildManifest(entries []proto.ManifestEntry) []proto.ManifestEntry {
-	return buildManifest(entries, HashFile)
+	return buildManifest(entries, func(_ string, p string, f proto.Format, k string) (string, error) { return HashFile(p, f, k) })
 }
 
-func buildManifest(entries []proto.ManifestEntry, hashFile func(string, proto.Format, string) (string, error)) []proto.ManifestEntry {
+func buildManifest(entries []proto.ManifestEntry, hashFile func(string, string, proto.Format, string) (string, error)) []proto.ManifestEntry {
 	out := make([]proto.ManifestEntry, 0, len(entries))
 	for _, e := range entries {
 		cur := proto.ManifestEntry{
@@ -78,7 +78,7 @@ func buildManifest(entries []proto.ManifestEntry, hashFile func(string, proto.Fo
 		var hash string
 		inconsistent := false
 		for i, p := range e.Paths {
-			h, err := hashFile(p, e.Format, e.Key)
+			h, err := hashFile(e.ID, p, e.Format, e.Key)
 			if err != nil {
 				inconsistent = true
 				break

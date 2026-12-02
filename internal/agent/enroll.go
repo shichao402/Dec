@@ -318,6 +318,18 @@ func Uninstall(ctx context.Context, client *Client, store *IdentityStore, stateD
 	if err == nil {
 		resolver := NewResolver(home, projects)
 		writer := NewWriter(resolver, home)
+		writer.SetArchiveDir(stateDir)
+		var external []Project
+		for _, p := range projects {
+			if p.externalScope() != "" && !isWithin(home, p.Path) {
+				external = append(external, p)
+			}
+		}
+		removed, err := writer.reconcileExternalDocuments(&proto.ProjectDocuments{Projects: LocalProjects(external)})
+		res.RemovedPaths = append(res.RemovedPaths, removed...)
+		if err != nil {
+			res.Errors = append(res.Errors, err.Error())
+		}
 
 		// 先问云端：要核对哪些落点（也就等于“哪些是 Dec 管的”）。
 		if client != nil {
@@ -334,7 +346,11 @@ func Uninstall(ctx context.Context, client *Client, store *IdentityStore, stateD
 						res.Errors = append(res.Errors, err.Error())
 						continue
 					}
-					res.RemovedPaths = append(res.RemovedPaths, entry.Paths...)
+					for _, path := range entry.Paths {
+						if writer.VerifyWithin(path) == nil {
+							res.RemovedPaths = append(res.RemovedPaths, path)
+						}
+					}
 				}
 			}
 		}

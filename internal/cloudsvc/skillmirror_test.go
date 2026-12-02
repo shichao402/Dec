@@ -76,7 +76,11 @@ func TestSkillMirrorObsidianProjectMCP(t *testing.T) {
 		}
 		return out
 	}
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
 	project := filepath.Join(root, "dec")
 	other := filepath.Join(root, "other")
 	for _, dir := range []string{project, other} {
@@ -107,14 +111,15 @@ func TestSkillMirrorObsidianProjectMCP(t *testing.T) {
 	}
 	var local []agent.Project
 	for _, p := range projects {
-		local = append(local, agent.Project{ID: p.ID, Path: p.Path})
+		local = append(local, agent.Project{ID: p.ID, Path: p.Path, AllowExternalDocuments: p.ID == base.ID})
 	}
 	dev := ssot.Device{ID: "dev-a", Kind: ssot.DeviceMine, UserBundles: []string{in.Bundle}}
 	result, err := h.srv.Renderer().RenderDevice(dev)
 	if err != nil || len(result.Alerts) > 0 {
 		t.Fatalf("render project mirror: %+v, %v", result, err)
 	}
-	writer := agent.NewWriter(agent.NewResolver(root, local), root)
+	writer := agent.NewWriter(agent.NewResolver(home, local), home)
+	writer.SetArchiveDir(t.TempDir())
 	for _, f := range result.Files {
 		for _, target := range f.File.Targets {
 			if target.Plan != proto.PlanProject || target.ProjectID != projects[0].ID {
@@ -137,7 +142,7 @@ func TestSkillMirrorObsidianProjectMCP(t *testing.T) {
 			}
 		}
 	}
-	for _, dir := range []string{filepath.Join(other, ".with"), filepath.Join(root, ".bg-agent")} {
+	for _, dir := range []string{filepath.Join(other, ".with"), filepath.Join(home, ".bg-agent")} {
 		if _, err := os.Stat(dir); !os.IsNotExist(err) {
 			t.Fatalf("unexpected writes outside the subscribed project: %s: %v", dir, err)
 		}

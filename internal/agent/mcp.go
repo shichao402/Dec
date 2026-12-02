@@ -17,9 +17,9 @@ import (
 
 // MCP 入口（需求 1）。
 //
-// 代理在本地完成 MCP 握手，工具清单也定义在本地，但每一次调用都原样转发
-// 给云端：代理不实现业务逻辑，只负责把 MCP 的方法映射成协议方法，
-// 并把来源固定为 mcp，由服务端再做一次权限判定（需求 1.6）。
+// 代理在本地完成 MCP 握手并处理只读的本机登记预检。访问云端资产的调用
+// 映射成协议方法，来源固定为 mcp，由服务端再做一次权限判定（需求 1.6）。
+// MCP 不修改本机目录授权；预检仅指向本机管理页的确认表单。
 //
 // 本地清单只是第一道限制，不是安全边界。把某个工具从清单里去掉能减少
 // 误用，但真正的拦截在服务端：读明文、设备管理、回滚、轮换根密钥这几类
@@ -30,7 +30,9 @@ type MCPServer struct {
 	// Call 转发一次协议调用，来源由本包固定为 mcp。
 	Call func(ctx context.Context, m proto.Method, payload json.RawMessage) (json.RawMessage, error)
 	// Status 返回本机代理状态快照，用于在执行前判断是否可调用云端。
-	Status func() Status
+	Status        func() Status
+	LocalProjects func() ([]Project, error)
+	LocalAdminURL func() string
 	// ServerName 与 ServerVersion 出现在 initialize 的 serverInfo 里。
 	ServerName    string
 	ServerVersion string
@@ -103,6 +105,7 @@ func registerTools(srv *mcp.Server, opts MCPServer) {
 	// 历史
 	addTool(srv, toolHistory(), opts)
 	// 项目登记与订阅
+	addLocalProjectTool(srv, opts)
 	addTool(srv, toolListProjects(), opts)
 	addTool(srv, toolPutProject(), opts)
 	addTool(srv, toolDeleteProject(), opts)

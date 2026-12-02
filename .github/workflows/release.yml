@@ -427,6 +427,7 @@ jobs:
     name: 部署到服务器
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     # 需求 21.7：部署凭据只存在于 production environment，且该 environment 的部署
     # 分支策略只放行 v* 标签。策略存在 GitHub 设置里而不是这个文件里，改这个文件
     # 无法绕过它。下面这条 if 是第二道限制，不是唯一的一道。
@@ -527,5 +528,7 @@ jobs:
               -o IdentitiesOnly=yes \
               -o StrictHostKeyChecking=yes \
               -o BatchMode=yes \
+              -o ConnectTimeout=20 \
               -o ServerAliveInterval=30 \
+              -o ServerAliveCountMax=3 \
               "$user@$DEPLOY_HOST" deploy < payload.tar

@@ -266,6 +266,8 @@ type Target struct {
 	Plan Plan `json:"plan"`
 	// ProjectID 在项目平面下必填，指向代理本地的项目登记。
 	ProjectID string `json:"project_id,omitempty"`
+	// ProjectPath 供代理核对项目登记，不能用它决定本机落点。
+	ProjectPath string `json:"project_path,omitempty"`
 	// Root 是用户平面下的相对根，例如 "cursor"、"codebuddy"、"dec"。
 	Root string `json:"root"`
 	// Path 是相对 root 的路径。
@@ -350,6 +352,8 @@ type SyncRequest struct {
 type LocalProject struct {
 	ID   string `json:"id"`
 	Path string `json:"path"`
+	// ExternalDocuments requests a scoped desired-state list. It is not authorization.
+	ExternalDocuments ProjectDocumentScope `json:"external_documents,omitempty"`
 }
 
 // Override 描述一次本地改动：Dec 往这个落点下发时覆盖了本地内容（需求 6.2 的 6.2 项）。
@@ -380,7 +384,8 @@ type SyncResponse struct {
 	// 响应里给出“这些条目的落点在这些绝对路径上，请算一下哈希报回来”，
 	// 代理下一轮把这些哈希填进请求的 Manifest 即可。代理因此不需要任何本地清单，
 	// 重启后也只需等一轮就能恢复对账。追加字段，旧代理想象成空即可。
-	Checks []ManifestEntry `json:"checks,omitempty"`
+	Checks           []ManifestEntry   `json:"checks,omitempty"`
+	ProjectDocuments *ProjectDocuments `json:"project_documents,omitempty"`
 }
 
 // Alert 是一条下发给设备的告警。

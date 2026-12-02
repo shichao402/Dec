@@ -203,6 +203,7 @@ func cmdRun(args []string) error {
 		ServerURL:        cfg.ServerURL,
 		Version:          Version,
 		StateDir:         dir,
+		ReadProjects:     func() ([]agent.Project, error) { return agent.LoadProjects(dir) },
 		DeviceName:       deviceName,
 		Notifier:         notifier,
 		Logf:             logf,
@@ -223,10 +224,15 @@ func cmdRun(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	// MCP 服务（需求 1）：协议层在本地完成，每次调用转发给云端，来源固定为 mcp。
+	// MCP 云端调用来源固定为 mcp。本机项目预检只读取登记与管理页地址。
 	mcpHandler := agent.NewMCPHandler(agent.MCPServer{
 		ServerVersion: Version,
 		Status:        syncer.Status,
+		LocalProjects: func() ([]agent.Project, error) { return agent.LoadProjects(dir) },
+		LocalAdminURL: func() string {
+			addr, _ := os.ReadFile(filepath.Join(dir, agent.AddrFileName))
+			return agent.PreferredAdminURL(agent.AccessURLs(strings.TrimSpace(string(addr))))
+		},
 		Call: func(ctx context.Context, m proto.Method, payload json.RawMessage) (json.RawMessage, error) {
 			return callRemote(ctx, syncer.Client(), m, proto.SourceMCP, payload)
 		},
@@ -297,7 +303,11 @@ func cmdRun(args []string) error {
 			if err := agent.SaveProjects(dir, ps); err != nil {
 				return err
 			}
-			syncer.SetProjects(ps)
+			clean, err := agent.LoadProjects(dir)
+			if err != nil {
+				return err
+			}
+			syncer.SetProjects(clean)
 			return nil
 		},
 		Configure: func(url string) error { return configure(dir, store, cfg, url) },
@@ -721,6 +731,7 @@ func cmdProjects(args []string) error {
 		fs := flag.NewFlagSet("projects add", flag.ExitOnError)
 		id := fs.String("id", "", "项目 ID")
 		path := fs.String("path", "", "项目绝对路径")
+		external := fs.Bool("allow-external-documents", false, "明确授权主目录外的项目同步无密钥的 Skill 或 Rule 文档")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -732,7 +743,7 @@ func cmdProjects(args []string) error {
 		if err != nil {
 			return err
 		}
-		ps = append(ps, agent.Project{ID: *id, Path: *path})
+		ps = append(ps, agent.Project{ID: *id, Path: *path, AllowExternalDocuments: *external})
 		return agent.SaveProjects(dir, ps)
 	case "remove":
 		fs := flag.NewFlagSet("projects remove", flag.ExitOnError)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -33,8 +34,9 @@ type fileState struct {
 	// Secret 标记内容含密钥。
 	Secret bool `json:"secret,omitempty"`
 	// Format 与 Key 记录下发形状，用于发现“文件被外部改成了别的形状”。
-	Format proto.Format `json:"format,omitempty"`
-	Key    string       `json:"key,omitempty"`
+	Format          proto.Format   `json:"format,omitempty"`
+	Key             string         `json:"key,omitempty"`
+	DocumentTargets []proto.Target `json:"document_targets,omitempty"`
 	// AppliedAt 是最后一次成功落地时间。
 	AppliedAt time.Time `json:"applied_at"`
 	// ProjectIDs 是这条文件涉及的设备内部目标（项目平面用），用于订阅变更后判断影响面。
@@ -219,6 +221,10 @@ func (s *StateStore) RecordPlan(deviceID string, files []proto.File) error {
 		prev.Format = f.Format
 		prev.Key = f.Key
 		prev.Secret = f.Secret
+		if isPlainDocument(f) && !slices.Equal(prev.DocumentTargets, f.Targets) {
+			prev.DocumentTargets = f.Targets
+			prev.Hash = "" // Wait for a receipt for the new shape, not the old paths' hash.
+		}
 		st.Files[f.ID] = prev
 	}
 	return s.saveLocked(st)
@@ -364,6 +370,7 @@ func (r *Renderer) Sync(dev ssot.Device, req proto.SyncRequest) (*proto.SyncResp
 	if err != nil {
 		return nil, err
 	}
+	scope := externalDocumentScope(want, req.Projects)
 	state, err := r.states.Load(dev.ID)
 	if err != nil {
 		return nil, err
@@ -380,7 +387,10 @@ func (r *Renderer) Sync(dev ssot.Device, req proto.SyncRequest) (*proto.SyncResp
 
 	for _, f := range want.Files {
 		cur, seen := local[f.File.ID]
-		if seen && cur.Hash == f.Hash && cur.Format == f.File.Format && cur.Key == f.File.Key {
+		prev := state.Files[f.File.ID]
+		shapeOK := scope == nil || !isPlainDocument(f.File) ||
+			(prev.Hash == f.Hash && slices.Equal(prev.DocumentTargets, f.File.Targets))
+		if seen && cur.Hash == f.Hash && cur.Format == f.File.Format && cur.Key == f.File.Key && shapeOK {
 			continue
 		}
 		// 走到这里说明落点与期望不一致，本次会用期望内容覆盖。
@@ -454,7 +464,7 @@ func (r *Renderer) Sync(dev ssot.Device, req proto.SyncRequest) (*proto.SyncResp
 	}
 
 	if len(files) == 0 && len(deletes) == 0 {
-		return &proto.SyncResponse{Batch: nil, Accepted: true, Overrides: overrides, Checks: checksOf(want, state)}, nil
+		return &proto.SyncResponse{Batch: nil, Accepted: true, Overrides: overrides, Checks: checksOf(want, state), ProjectDocuments: scope}, nil
 	}
 	if err := r.states.RecordPlan(dev.ID, files); err != nil {
 		return nil, err
@@ -468,9 +478,10 @@ func (r *Renderer) Sync(dev ssot.Device, req proto.SyncRequest) (*proto.SyncResp
 			Files:    files,
 			Deletes:  deletes,
 		},
-		Accepted:  true,
-		Overrides: overrides,
-		Checks:    checksOf(want, state),
+		Accepted:         true,
+		Overrides:        overrides,
+		Checks:           checksOf(want, state),
+		ProjectDocuments: scope,
 	}, nil
 }
 

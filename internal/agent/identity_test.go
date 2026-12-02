@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -205,10 +206,15 @@ func TestProjectsRequireAbsolutePath(t *testing.T) {
 }
 
 func TestProjectsRoundTrip(t *testing.T) {
-	dir := t.TempDir()
+	dir, home := t.TempDir(), t.TempDir()
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", home)
+	} else {
+		t.Setenv("HOME", home)
+	}
 	in := []Project{
-		{ID: "p2", Path: "/tmp/b/"},
-		{ID: "p1", Path: "/tmp/a"},
+		{ID: "p2", Path: filepath.Join(home, "b") + string(filepath.Separator)},
+		{ID: "p1", Path: filepath.Join(home, "a")},
 	}
 	if err := SaveProjects(dir, in); err != nil {
 		t.Fatalf("保存失败: %v", err)
@@ -225,14 +231,14 @@ func TestProjectsRoundTrip(t *testing.T) {
 		t.Fatalf("项目未按 ID 排序：%+v", got)
 	}
 	// 路径应被清理掉尾部斜杠。
-	if got[1].Path != filepath.Clean("/tmp/b") {
+	if got[1].Path != filepath.Join(home, "b") {
 		t.Fatalf("路径未规范化：%q", got[1].Path)
 	}
 	info, err := os.Stat(projectsFile(dir))
 	if err != nil {
 		t.Fatalf("读取项目文件失败: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
+	if perm := info.Mode().Perm(); runtime.GOOS != "windows" && perm != 0o600 {
 		t.Fatalf("项目登记权限 %o，期望 600", perm)
 	}
 }

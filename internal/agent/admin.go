@@ -189,7 +189,10 @@ dialog::backdrop { background:rgba(0,0,0,.4); }
     <p class="sub">项目登记决定项目平面资产落在哪个目录。路径必须在本机已登记。</p>
     <div class="card">
       <h3>本机项目登记</h3>
-      <div class="toolbar"><button class="pri" onclick="addLocalProject()">登记项目</button></div>
+      <div class="toolbar">
+        <button class="pri" onclick="addLocalProject()">登记项目</button>
+        <button id="reviewLocalProject" class="act" hidden>查看待确认的项目登记</button>
+      </div>
       <div id="localProjects"></div>
     </div>
     <div class="card">

@@ -909,7 +909,8 @@ async function loadProjects() {
       let html = '<table><thead><tr><th>ID</th><th>路径</th><th></th></tr></thead><tbody>';
       for (const p of list) {
         html += '<tr><td class="mono">' + esc(p.ID) + '</td><td class="mono">' + esc(p.Path) +
-          (p.AllowExternalSkills ? ' <span class="tag">外部目录 · 仅 Skill</span>' : '') +
+          (p.AllowExternalDocuments ? ' <span class="tag">外部目录 · Skill / Rule</span>' :
+            p.AllowExternalSkills ? ' <span class="tag">外部目录 · 仅 Skill</span>' : '') +
           '</td><td><button class="danger" onclick="removeLocalProject(&quot;' + esc(p.ID) +
           '&quot;)">移除</button></td></tr>';
       }
@@ -930,7 +931,7 @@ async function loadProjects() {
     } else {
       let html = '<table><thead><tr><th>项目</th><th>设备</th><th>路径</th><th>订阅</th><th></th></tr></thead><tbody>';
       for (const p of list) {
-        html += '<tr><td>' + esc(p.name) + '</td><td>' + esc(p.device_name || p.device_id) +
+        html += '<tr><td>' + esc(p.name) + '<br><span class="mono muted">' + esc(p.id) + '</span></td><td>' + esc(p.device_name || p.device_id) +
           '</td><td class="mono">' + esc(p.path) + '</td><td class="mono">' +
           esc((p.bundles || []).join('、') || '—') + '</td><td>' +
           '<button class="act" data-project="' + esc(p.id) + '">调整订阅</button> ' +
@@ -1046,21 +1047,35 @@ function editProjectSubscriptions(p) {
   $('cfProjectBundles').value = (p.bundles || []).join(', ');
 }
 
-function addLocalProject() {
-  confirmDo('登记项目', '项目路径必须是这台机器上的绝对路径，且以后云端只能往这个目录下发。', async () => {
+function addLocalProject(proposal) {
+  confirmDo('登记项目', '核对这台机器上项目的实际绝对路径。如果目录在主目录外，必须手动选择要授权的范围。', async () => {
     const id = ($('cfID').value || '').trim();
     const path = ($('cfPath').value || '').trim();
     if (!id || !path) throw new Error('ID 与路径都必须填');
-    const list = (window.localProjects || []).concat([{ ID: id, Path: path, AllowExternalSkills: $('cfExternalSkills').checked }]);
+    const scope = $('cfExternalScope').value;
+    const r = await fetch('/api/projects', { cache: 'no-store' });
+    if (!r.ok) throw new Error('读取本机登记失败：HTTP ' + r.status);
+    const current = (await r.json()).projects || [];
+    const list = current.concat([{ ID: id, Path: path,
+      AllowExternalSkills: scope === 'skills', AllowExternalDocuments: scope === 'documents' }]);
     await postJSON('/api/projects', list);
+    if (proposal) {
+      $('reviewLocalProject').hidden = true;
+      history.replaceState(null, '', location.pathname + location.search);
+    }
     await loadProjects();
   }, {
     okText: '登记',
-    extraHTML: '<label for="cfID">项目 ID</label><input id="cfID" placeholder="例如 dec">' +
+    extraHTML: '<label for="cfID">项目 ID</label><input id="cfID" placeholder="例如 prj-…">' +
       '<label for="cfPath">本机绝对路径</label><input id="cfPath" placeholder="/Users/me/workspace/dec">' +
-      '<label><input id="cfExternalSkills" type="checkbox" style="width:auto">' +
-      ' 允许此项目位于用户目录之外（只同步 Skill 文档）</label>'
+      '<label for="cfExternalScope">主目录外的授权范围</label><select id="cfExternalScope">' +
+      '<option value="">不授权</option><option value="skills">仅 Skill 文档</option>' +
+      '<option value="documents">Skill 和 Rule 文档</option></select>'
   });
+  if (proposal) {
+    $('cfID').value = proposal.id;
+    $('cfPath').value = proposal.path;
+  }
 }
 
 // addCloudProject 在云端登记一个项目，并指定它订阅哪些 bundle。
@@ -1107,7 +1122,7 @@ function fillDeviceSelect(id) {
 }
 
 function removeLocalProject(id) {
-  confirmDo('移除项目登记', '移除后云端不能再往这个目录下发项目平面资产。已经落地的文件不会自动删除。',
+  confirmDo('移除项目登记', '撤销后 Dec 不再访问这个目录，已落地文件保留。如需清理托管文件，请先取消订阅并等待同步完成。',
     async () => {
       const list = (window.localProjects || []).filter((p) => p.ID !== id);
       await postJSON('/api/projects', list);
@@ -1116,7 +1131,7 @@ function removeLocalProject(id) {
 }
 
 function removeCloudProject(id, name) {
-  confirmDo('删除项目登记', '删除云端对「' + name + '」的登记。这台机器上的文件不会自动删除。',
+  confirmDo('删除项目登记', '删除云端对「' + name + '」的登记。若本机授权仍有效，已托管的项目文档将随同步清理。',
     async () => {
       await api('delete_project', { id: id });
       await loadProjects();
@@ -1577,7 +1592,16 @@ document.querySelectorAll('#nav button').forEach((b) => {
 });
 $('assetFile').addEventListener('change', showAssetFile);
 
-show('overview');
+const projectLink = new URLSearchParams(location.hash.slice(1));
+const proposal = { id: projectLink.get('project_id'), path: projectLink.get('project_path') };
+if (proposal.id && proposal.path) {
+  show('projects');
+  const review = $('reviewLocalProject');
+  review.hidden = false;
+  review.addEventListener('click', () => addLocalProject(proposal));
+} else {
+  show('overview');
+}
 refreshConn();
 setInterval(() => {
   // 连接状态属于整个页面（右上角常驻），不能只在概览页才更新。

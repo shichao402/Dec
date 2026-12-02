@@ -75,10 +75,8 @@ func (p *ProjectStore) Put(in proto.PutProjectRequest, author ssot.Author) (ssot
 	if path == "" {
 		return ssot.Project{}, fmt.Errorf("%w: 项目路径不能为空", ErrBadProject)
 	}
-	if !isUnderHome(path) {
-		// 需求 23.4：项目根目录必须位于用户目录之下。服务端只能按字符串判断，
-		// 真正的存在性校验由代理完成，因为只有代理知道那台机器的文件系统。
-		return ssot.Project{}, fmt.Errorf("%w: 项目路径 %q 必须位于用户目录之下", ErrBadProject, in.Path)
+	if !validProjectPath(path) {
+		return ssot.Project{}, fmt.Errorf("%w: 项目路径 %q 必须指向本机磁盘上的具体目录", ErrBadProject, in.Path)
 	}
 	for _, b := range in.Bundles {
 		if err := ssot.ValidateBundle(b); err != nil {
@@ -98,7 +96,7 @@ func (p *ProjectStore) Put(in proto.PutProjectRequest, author ssot.Author) (ssot
 		if in.ID == "" {
 			// 新增：同一设备上同一路径只能登记一次。
 			for _, pr := range table.Projects {
-				if pr.DeviceID == in.DeviceID && pr.Path == path {
+				if pr.DeviceID == in.DeviceID && sameProjectPath(pr.Path, path) {
 					return "", fmt.Errorf("%w: %s 上已登记过 %s", ErrProjectExists, in.DeviceID, path)
 				}
 			}
@@ -133,7 +131,7 @@ func (p *ProjectStore) Put(in proto.PutProjectRequest, author ssot.Author) (ssot
 			if i == idx {
 				continue
 			}
-			if pr.DeviceID == in.DeviceID && pr.Path == path {
+			if pr.DeviceID == in.DeviceID && sameProjectPath(pr.Path, path) {
 				return "", fmt.Errorf("%w: %s 上已登记过 %s", ErrProjectExists, in.DeviceID, path)
 			}
 		}

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/shichao402/Dec/internal/proto"
 )
 
 // 本机项目登记（需求 2.1 的第二个原语）。
@@ -20,6 +22,16 @@ import (
 
 // projectsFile 返回项目登记文件路径。
 func projectsFile(stateDir string) string { return filepath.Join(stateDir, "projects.json") }
+
+func (p Project) externalScope() proto.ProjectDocumentScope {
+	if p.AllowExternalDocuments {
+		return proto.ProjectSkillsAndRules
+	}
+	if p.AllowExternalSkills {
+		return proto.ProjectSkillsOnly
+	}
+	return ""
+}
 
 // LoadProjects 读取项目登记。文件不存在时返回空列表。
 func LoadProjects(stateDir string) ([]Project, error) {
@@ -52,6 +64,35 @@ func SaveProjects(stateDir string, projects []Project) error {
 	clean, err := normalizeProjects(projects)
 	if err != nil {
 		return err
+	}
+	home, err := HomeDir()
+	if err != nil {
+		return err
+	}
+	current, err := LoadProjects(stateDir)
+	if err != nil {
+		return err
+	}
+	byID := make(map[string]Project, len(current))
+	for _, p := range current {
+		byID[p.ID] = p
+	}
+	for _, p := range clean {
+		if byID[p.ID] == p {
+			continue // 可撤销其他目录，即使某个已登记的盘暂时未挂载。
+		}
+		if isWithin(home, p.Path) {
+			if err := checkProjectRoot(home, p.Path); err != nil {
+				return err
+			}
+			continue
+		}
+		if p.externalScope() == "" {
+			return fmt.Errorf("%w: 请在本机明确授权用户目录之外的项目 %q", ErrNotAllowed, p.Path)
+		}
+		if err := validateExternalProject(p.Path); err != nil {
+			return err
+		}
 	}
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return fmt.Errorf("创建状态目录失败: %w", err)
@@ -87,11 +128,6 @@ func normalizeProjects(projects []Project) ([]Project, error) {
 		}
 		seen[id] = true
 		p.ID, p.Path = id, filepath.Clean(raw)
-		if p.AllowExternalSkills {
-			if err := validateExternalSkillRoot(p.Path); err != nil {
-				return nil, err
-			}
-		}
 		out = append(out, p)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
