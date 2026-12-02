@@ -210,12 +210,15 @@ func (w *Writer) findAssetRefs(secret string) ([]string, error) {
 	}
 	var refs []string
 	for _, bundle := range bundles {
-		files, err := w.ReadBundleFiles(bundle)
+		manifest, files, _, err := w.ReadBundle(bundle)
 		if err != nil {
 			if errors.Is(err, ssot.ErrNotFound) {
 				continue
 			}
 			return nil, err
+		}
+		if manifest.Mirror != nil {
+			continue // placeholder-like text in upstream content is literal
 		}
 		for _, f := range files {
 			for _, name := range ExtractSecretRefs(f.Content) {

@@ -42,6 +42,37 @@ func Description(content []byte) string {
 // ErrMultilineDescription 表示 description 没有写在 "description:" 同一行。
 var ErrMultilineDescription = errors.New("description 必须写在同一行")
 
+// IsDocumentSkill only accepts informational front matter. Host-specific keys
+// can enable tools or change how a skill runs, and must not be mirrored in v1.
+func IsDocumentSkill(content []byte, name string) bool {
+	block, ok := extract(content)
+	if !ok {
+		return false
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(block, &doc); err != nil || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		return false
+	}
+	meta := doc.Content[0].Content
+	values := map[string]string{}
+	for i := 0; i+1 < len(meta); i += 2 {
+		key, value := meta[i], meta[i+1]
+		if key.Kind != yaml.ScalarNode || key.Tag != "!!str" || value.Kind != yaml.ScalarNode || value.Tag != "!!str" {
+			return false
+		}
+		switch key.Value {
+		case "name", "description", "license", "compatibility":
+		default:
+			return false
+		}
+		if _, duplicate := values[key.Value]; duplicate {
+			return false
+		}
+		values[key.Value] = value.Value
+	}
+	return values["name"] == name && strings.TrimSpace(values["description"]) != ""
+}
+
 // CheckDescription 要求 description 写在 "description:" 同一行。
 //
 // YAML 的 ">"、"|" 块写法和跨行续写都是合法 YAML，Agent Skills 规范也允许，

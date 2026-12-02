@@ -189,6 +189,8 @@ func (s *Server) run(r *http.Request, req *proto.Request, payload any, dev ssot.
 		return s.mListAssets(req, dev)
 	case proto.MethodReadAsset:
 		return s.mReadAsset(req, payload, dev)
+	case proto.MethodSkillMirror:
+		return s.mSkillMirror(r, req, payload.(*proto.SkillMirrorRequest), dev)
 
 	case proto.MethodPutSecret:
 		return s.mPutSecret(req, payload, dev)
@@ -252,6 +254,8 @@ func failFromError(id string, err error) *proto.Response {
 		code = proto.ErrConflict
 	case errors.Is(err, ssot.ErrNotFound):
 		code = proto.ErrNotFound
+	case errors.Is(err, assets.ErrReadOnlyMirror):
+		code = proto.ErrForbidden
 	case errors.Is(err, assets.ErrInUse):
 		code = proto.ErrInUse
 	case errors.Is(err, assets.ErrMissingSecret):

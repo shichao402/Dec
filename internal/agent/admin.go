@@ -118,22 +118,40 @@ dialog::backdrop { background:rgba(0,0,0,.4); }
       <div class="toolbar"><button class="pri" onclick="openNewBundle()">新建 bundle</button></div>
       <div id="bundles"></div>
     </div>
+    <div class="card">
+      <h3>第三方 Skill 来源</h3>
+      <p class="sub">仅支持公开 GitHub 仓库中的文档型 Skill。预览不会写入；发布后的只读镜像仅供项目订阅。</p>
+      <form id="mirrorForm" onsubmit="previewSkillMirror(event)">
+        <label for="mirrorBundle">镜像 bundle 名</label>
+        <input id="mirrorBundle" placeholder="例如 obsidian-skills" required>
+        <label for="mirrorRepo">GitHub 仓库</label>
+        <input id="mirrorRepo" placeholder="例如 obsidianmd/obsidian-skills" required>
+        <label for="mirrorDir">Skill 上级目录（仓库根填 .）</label>
+        <input id="mirrorDir" placeholder="例如 plugins/obsidian/skills" required>
+        <label for="mirrorSkills">Skill 目录名称（逗号分隔）</label>
+        <input id="mirrorSkills" placeholder="例如 obsidian-markdown, obsidian-bases, json-canvas" required>
+        <label for="mirrorCommit">锁定提交（留空检查默认分支最新提交）</label>
+        <input id="mirrorCommit" placeholder="完整 Git commit SHA">
+        <div class="toolbar" style="margin-top:12px"><button id="mirrorPreviewButton" class="pri" type="submit">预览并检查差异</button></div>
+      </form>
+      <div id="mirrorPreview" aria-live="polite"></div>
+    </div>
     <div class="card" id="assetDetailCard" style="display:none">
       <h3 id="assetTitle">内容</h3>
       <div id="assetDetail"></div>
       <div id="assetEditor" style="display:none">
-        <label for="assetFile">编辑文件</label>
+        <label for="assetFile">文件</label>
         <div class="toolbar" style="margin:0 0 4px">
           <select id="assetFile" style="flex:1"></select>
-          <button class="act" onclick="addAssetFile()">新增文件</button>
-          <button class="act" onclick="addFileItem()">新增凭据文件</button>
+          <button class="act mirror-hide" onclick="addAssetFile()">新增文件</button>
+          <button class="act mirror-hide" onclick="addFileItem()">新增凭据文件</button>
         </div>
         <label for="assetContent">内容</label>
         <textarea id="assetContent"></textarea>
-        <label for="assetMessage">提交说明</label>
-        <input id="assetMessage" placeholder="例如：修正常量命名">
+        <label class="mirror-hide" for="assetMessage">提交说明</label>
+        <input class="mirror-hide" id="assetMessage" placeholder="例如：修正常量命名">
         <div class="toolbar" style="margin-top:12px">
-          <button class="pri" onclick="saveAssetFile()">保存并下发</button>
+          <button class="pri mirror-hide" onclick="saveAssetFile()">保存并下发</button>
           <button class="act" onclick="cancelAssetEdit()">取消</button>
         </div>
       </div>

@@ -60,6 +60,7 @@ var methods = map[Method]func() any{
 	MethodListSecrets:      func() any { return &struct{}{} },
 	MethodListAssets:       func() any { return &struct{}{} },
 	MethodReadAsset:        func() any { return &ReadAssetRequest{} },
+	MethodSkillMirror:      func() any { return &SkillMirrorRequest{} },
 	MethodHistory:          func() any { return &HistoryRequest{} },
 	MethodRollback:         func() any { return &RollbackRequest{} },
 	MethodDevices:          func() any { return &struct{}{} },

@@ -100,6 +100,23 @@ func (w *Writer) Apply(f proto.File) (*WriteResult, error) {
 		if f.Format == proto.FormatManagedBlock {
 			return nil, fmt.Errorf("%w: %s 格式只能用于 ssh 根的 config", ErrNotAllowed, proto.FormatManagedBlock)
 		}
+		if !isWithin(w.home, full) {
+			if t.Plan != proto.PlanProject || f.Format != proto.FormatWhole || f.Secret || (f.Mode != 0 && f.Mode != 0o644) {
+				return nil, fmt.Errorf("%w: 外部项目只接受普通 Skill 文档", ErrNotAllowed)
+			}
+			root, rel, err := w.resolver.openExternalSkill(full)
+			if err != nil {
+				return nil, err
+			}
+			err = writeExternalSkill(root, rel, f.Content)
+			_ = root.Close()
+			if err != nil {
+				return nil, err
+			}
+			paths = append(paths, full)
+			lastHash = hashOf([]byte(f.Content))
+			continue
+		}
 		hash, err := w.writeOne(full, f)
 		if err != nil {
 			return nil, err
@@ -170,6 +187,22 @@ func (w *Writer) Remove(f proto.File) (*WriteResult, error) {
 		if err != nil {
 			// 删除时路径可能已经不在白名单内（例如项目被移出登记）。
 			// 这种情况跳过而不是报错：目标本来就不该存在。
+			continue
+		}
+		if !isWithin(w.home, full) {
+			if f.Format != proto.FormatWhole {
+				return nil, fmt.Errorf("%w: 外部项目只允许删除普通 Skill 文档", ErrNotAllowed)
+			}
+			root, rel, err := w.resolver.openExternalSkill(full)
+			if err != nil {
+				return nil, err
+			}
+			err = root.Remove(rel)
+			_ = root.Close()
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, err
+			}
+			paths = append(paths, full)
 			continue
 		}
 		kind := classifyTarget(t)

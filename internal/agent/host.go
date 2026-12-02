@@ -96,6 +96,8 @@ func HostNames() []string {
 type Project struct {
 	ID   string
 	Path string
+	// Local opt-in, never serialized into the cloud project projection.
+	AllowExternalSkills bool `json:",omitempty"`
 }
 
 // Resolver 把云端的逻辑落点展开成本机绝对路径。
@@ -103,17 +105,20 @@ type Project struct {
 // 展开规则全部来自内置表与本地项目登记，云端无法影响：
 // 它能决定的只有 Root 名、Plan 和相对路径，而 Root 名必须在白名单里。
 type Resolver struct {
-	home     string
-	projects map[string]string
+	home           string
+	projects       map[string]string
+	externalSkills map[string]bool
 }
 
 // NewResolver 构造展开器。
 func NewResolver(home string, projects []Project) *Resolver {
 	m := make(map[string]string, len(projects))
+	external := make(map[string]bool)
 	for _, p := range projects {
 		m[p.ID] = p.Path
+		external[p.ID] = p.AllowExternalSkills
 	}
-	return &Resolver{home: home, projects: m}
+	return &Resolver{home: home, projects: m, externalSkills: external}
 }
 
 // Resolve 把一条落点展开成本机绝对路径（需求 2.3）。
@@ -151,7 +156,12 @@ func (r *Resolver) Resolve(t proto.Target) (string, error) {
 			return "", fmt.Errorf("%w: 项目 %q 未在本机登记", ErrNotAllowed, t.ProjectID)
 		}
 		if err := checkProjectRoot(r.home, root); err != nil {
-			return "", err
+			if isWithin(r.home, root) || !r.externalSkills[t.ProjectID] || !externalSkillPath(t.Path) {
+				return "", err
+			}
+			if err := validateExternalSkillRoot(root); err != nil {
+				return "", err
+			}
 		}
 		if t.Path == FileMCP && dirs.projectMCP != "" {
 			return filepath.Join(root, filepath.FromSlash(dirs.projectMCP)), nil
@@ -215,23 +225,20 @@ func (r *Resolver) checkAbsolute(p string) (string, error) {
 	if clean == r.home || clean == string(filepath.Separator) {
 		return "", fmt.Errorf("%w: 删除路径 %q 指向根目录", ErrNotAllowed, p)
 	}
-	for _, root := range append([]string{r.home}, r.projectsList()...) {
-		if root == "" {
-			continue
+	if r.home != "" && isWithin(r.home, clean) {
+		for _, root := range r.projects {
+			if filepath.Clean(root) == clean {
+				return "", fmt.Errorf("%w: 删除路径 %q 指向项目根", ErrNotAllowed, p)
+			}
 		}
-		if isWithin(root, clean) && filepath.Clean(root) != clean {
-			return clean, nil
-		}
+		return clean, nil
 	}
-	return "", fmt.Errorf("%w: 删除路径 %q 不在白名单落点内", ErrNotAllowed, p)
-}
-
-func (r *Resolver) projectsList() []string {
-	out := make([]string, 0, len(r.projects))
-	for _, p := range r.projects {
-		out = append(out, p)
+	root, _, err := r.openExternalSkill(clean)
+	if err != nil {
+		return "", err
 	}
-	return out
+	_ = root.Close()
+	return clean, nil
 }
 
 // checkProjectRoot 校验项目根是用户目录之下的绝对路径（需求 23.4）。

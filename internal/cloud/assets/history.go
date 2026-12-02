@@ -143,6 +143,13 @@ func (w *Writer) RollbackAsset(in RollbackInput) (*WriteAssetOutput, error) {
 		if err := tx.EnsureRevision(in.BaseRevision); err != nil {
 			return "", err
 		}
+		current, err := w.ReadManifest(in.ID)
+		if err != nil && !errors.Is(err, ssot.ErrNotFound) {
+			return "", err
+		}
+		if err := mirrorOwnership(current, target.manifest); err != nil {
+			return "", err
+		}
 		// 回滚同样要做命名冲突检测：目标历史的条目名可能已被别的 bundle 占用。
 		if err := checkEntryConflicts(tx, in.ID, target.manifest); err != nil {
 			return "", err

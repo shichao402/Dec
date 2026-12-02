@@ -65,7 +65,7 @@ type Store struct {
 
 	// mu 让资产写入和密钥写入串行执行（需求 7.6）。
 	// 单人使用，一把全局锁足够，而且比不变量更容易推理。
-	mu sync.Mutex
+	mu sync.RWMutex
 
 	// clock 是提交时间来源，只为测试保留期回收而可替换；生产恒为 time.Now。
 	clock func() time.Time
@@ -203,6 +203,14 @@ func (s *Store) Update(author Author, fn UpdateFunc) (string, error) {
 		return "", err
 	}
 	return s.Head(), nil
+}
+
+// ReadSnapshot keeps a series of worktree reads on the same committed state.
+// The callback must not acquire the snapshot or write lock again.
+func (s *Store) ReadSnapshot(fn func() error) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return fn()
 }
 
 // ReadFile 读取仓库内某个文件。路径必须是规范的仓库相对路径。

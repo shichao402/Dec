@@ -405,12 +405,88 @@ async function loadBundles() {
       html += '<tr><td class="mono">' + esc(b.name) + '</td><td>' + esc(b.items || 0) +
         '</td><td>' + esc((b.kinds || []).join('、')) + '</td><td>' +
         '<button class="act" onclick="openBundle(&quot;' + esc(b.name) + '&quot;)">浏览</button>' +
+        (b.mirror ? ' <span class="tag">第三方 · 只读</span> <button class="act" data-mirror="' + esc(b.name) + '">检查更新</button>' : '') +
         '</td></tr>';
     }
     html += '</tbody></table>';
     $('bundles').innerHTML = html;
+    $('bundles').querySelectorAll('[data-mirror]').forEach((button) => {
+      button.addEventListener('click', () => {
+        const b = list.find((entry) => entry.name === button.dataset.mirror);
+        if (!b || !b.mirror) return;
+        $('mirrorBundle').value = b.name;
+        $('mirrorRepo').value = b.mirror.repository;
+        $('mirrorDir').value = b.mirror.directory;
+        $('mirrorSkills').value = b.mirror.skills.join(', ');
+        $('mirrorCommit').value = '';
+        $('mirrorPreview').textContent = '当前版本：' + b.mirror.commit + '。点击预览以检查上游。';
+        $('mirrorForm').scrollIntoView({ block: 'nearest' });
+      });
+    });
   } catch (e) {
     $('bundles').innerHTML = err('读取资产列表失败：' + e.message);
+  }
+}
+
+function mirrorElement(tag, text) {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  return el;
+}
+
+async function previewSkillMirror(event) {
+  event.preventDefault();
+  const button = $('mirrorPreviewButton');
+  if (button.disabled) return;
+  button.disabled = true;
+  const display = $('mirrorPreview');
+  display.textContent = '正在读取上游快照…';
+  try {
+    const p = await api('skill_mirror', {
+      bundle: $('mirrorBundle').value.trim(),
+      source: {
+        repository: $('mirrorRepo').value.trim(),
+        directory: $('mirrorDir').value.trim(),
+        skills: $('mirrorSkills').value.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
+        commit: $('mirrorCommit').value.trim()
+      }
+    });
+    display.textContent = '';
+    display.appendChild(mirrorElement('p', p.bundle + ' · ' + p.source.repository + ' @ ' + p.source.commit));
+    display.appendChild(mirrorElement('p', '选择：' + p.source.skills.join('、') + ' · 仅项目平面'));
+    if (p.current) display.appendChild(mirrorElement('p', '当前提交：' + p.current.commit));
+    if (!p.changes.length) display.appendChild(mirrorElement('p', '文件内容无变化。'));
+    for (const change of p.changes) {
+      const detail = document.createElement('details');
+      const status = change.before == null ? '新增' : change.after == null ? '删除' : '变更';
+      detail.appendChild(mirrorElement('summary', status + ' · ' + change.path));
+      for (const [label, value] of [['发布前', change.before], ['发布后', change.after]]) {
+        if (value == null) continue;
+        detail.appendChild(mirrorElement('p', label));
+        const pre = mirrorElement('pre', value);
+        pre.style.cssText = 'max-height:16rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere';
+        detail.appendChild(pre);
+      }
+      display.appendChild(detail);
+    }
+    const publish = mirrorElement('button', '发布预览版本');
+    publish.className = 'pri';
+    publish.type = 'button';
+    publish.style.marginTop = '12px';
+    publish.addEventListener('click', () => {
+      confirmDo('发布第三方 Skill 镜像', p.bundle + ' 将锁定到 ' + p.source.commit +
+        '。只同步到订阅它的项目，不安装 MCP，也不运行上游脚本。', async () => {
+        await api('skill_mirror', { bundle: p.bundle, source: p.source, digest: p.digest, base_revision: p.base_revision });
+        display.textContent = '已发布 ' + p.bundle + '，可在项目订阅中选择。';
+        await loadBundles();
+        await openBundle(p.bundle);
+      }, { okText: '确认发布' });
+    });
+    display.appendChild(publish);
+  } catch (e) {
+    display.innerHTML = err('预览失败：' + e.message);
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -457,7 +533,12 @@ async function openBundle(name) {
       }
       html += '</tbody></table>';
     }
+    if (a.mirror) {
+      html = row('第三方来源（只读）', a.mirror.repository + ' @ ' + a.mirror.commit, 'mono') + html;
+    }
     $('assetDetail').innerHTML = html;
+    $('assetContent').readOnly = !!a.mirror;
+    $('assetEditor').querySelectorAll('.mirror-hide').forEach((el) => { el.hidden = !!a.mirror; });
 
     // 文件下拉里只放真实文件，manifest.yaml 单独作为一项，方便直接改声明。
     const sel = $('assetFile');
@@ -828,6 +909,7 @@ async function loadProjects() {
       let html = '<table><thead><tr><th>ID</th><th>路径</th><th></th></tr></thead><tbody>';
       for (const p of list) {
         html += '<tr><td class="mono">' + esc(p.ID) + '</td><td class="mono">' + esc(p.Path) +
+          (p.AllowExternalSkills ? ' <span class="tag">外部目录 · 仅 Skill</span>' : '') +
           '</td><td><button class="danger" onclick="removeLocalProject(&quot;' + esc(p.ID) +
           '&quot;)">移除</button></td></tr>';
       }
@@ -851,11 +933,18 @@ async function loadProjects() {
         html += '<tr><td>' + esc(p.name) + '</td><td>' + esc(p.device_name || p.device_id) +
           '</td><td class="mono">' + esc(p.path) + '</td><td class="mono">' +
           esc((p.bundles || []).join('、') || '—') + '</td><td>' +
+          '<button class="act" data-project="' + esc(p.id) + '">调整订阅</button> ' +
           '<button class="danger" onclick="removeCloudProject(&quot;' + esc(p.id) + '&quot;,&quot;' +
           esc(p.name) + '&quot;)">删除</button></td></tr>';
       }
       html += '</tbody></table>';
       $('cloudProjects').innerHTML = html;
+      $('cloudProjects').querySelectorAll('[data-project]').forEach((button) => {
+        button.addEventListener('click', () => {
+          const p = list.find((entry) => entry.id === button.dataset.project);
+          if (p) editProjectSubscriptions(p);
+        });
+      });
     }
   } catch (e) {
     $('cloudProjects').innerHTML = err('读取云端项目失败：' + e.message);
@@ -901,7 +990,7 @@ async function loadSubscriptions() {
       return;
     }
     const has = new Set(dev.user_bundles || []);
-    const all = ab.bundles || [];
+    const all = (ab.bundles || []).filter((b) => !b.mirror);
     if (!all.length) {
       $('subscriptions').innerHTML = empty('还没有 bundle 可以订阅。');
       return;
@@ -944,18 +1033,33 @@ function editSubscriptions() {
   }, { okText: '保存', extraHTML: extra });
 }
 
+function editProjectSubscriptions(p) {
+  confirmDo('调整项目订阅', '只影响 ' + p.name + ' 的项目落点。第三方 Skill 镜像只支持在这里订阅。', async () => {
+    const bundles = $('cfProjectBundles').value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+    await api('put_project', { id: p.id, device_id: p.device_id, name: p.name, path: p.path, bundles: bundles });
+    await loadProjects();
+  }, {
+    okText: '保存',
+    extraHTML: '<label for="cfProjectBundles">项目订阅的 bundle（逗号分隔）</label>' +
+      '<input id="cfProjectBundles" placeholder="例如 obsidian-skills">'
+  });
+  $('cfProjectBundles').value = (p.bundles || []).join(', ');
+}
+
 function addLocalProject() {
   confirmDo('登记项目', '项目路径必须是这台机器上的绝对路径，且以后云端只能往这个目录下发。', async () => {
     const id = ($('cfID').value || '').trim();
     const path = ($('cfPath').value || '').trim();
     if (!id || !path) throw new Error('ID 与路径都必须填');
-    const list = (window.localProjects || []).concat([{ ID: id, Path: path }]);
+    const list = (window.localProjects || []).concat([{ ID: id, Path: path, AllowExternalSkills: $('cfExternalSkills').checked }]);
     await postJSON('/api/projects', list);
     await loadProjects();
   }, {
     okText: '登记',
     extraHTML: '<label for="cfID">项目 ID</label><input id="cfID" placeholder="例如 dec">' +
-      '<label for="cfPath">本机绝对路径</label><input id="cfPath" placeholder="/Users/me/workspace/dec">'
+      '<label for="cfPath">本机绝对路径</label><input id="cfPath" placeholder="/Users/me/workspace/dec">' +
+      '<label><input id="cfExternalSkills" type="checkbox" style="width:auto">' +
+      ' 允许此项目位于用户目录之外（只同步 Skill 文档）</label>'
   });
 }
 

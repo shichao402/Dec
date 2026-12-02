@@ -604,9 +604,10 @@ type ReadAssetResponse struct {
 	// 一并带回来是因为写入是“整体替换”语义：管理面保存一个文件时，必须把
 	// manifest 原样写回，否则服务端会按文件树重新推断，planes 与 host 这些
 	// 声明就被悄悄改掉了——改一个错别字顺手缩小了资产的下发范围，很难发现。
-	Manifest []byte       `json:"manifest,omitempty"`
-	Items    []AssetEntry `json:"items"`
-	Files    []AssetItem  `json:"files"`
+	Manifest []byte             `json:"manifest,omitempty"`
+	Items    []AssetEntry       `json:"items"`
+	Files    []AssetItem        `json:"files"`
+	Mirror   *SkillMirrorSource `json:"mirror,omitempty"`
 }
 
 // OverridesRequest 查询本地改动覆盖记录。

@@ -86,7 +86,13 @@ func normalizeProjects(projects []Project) ([]Project, error) {
 			return nil, fmt.Errorf("项目 ID 重复: %s", id)
 		}
 		seen[id] = true
-		out = append(out, Project{ID: id, Path: filepath.Clean(raw)})
+		p.ID, p.Path = id, filepath.Clean(raw)
+		if p.AllowExternalSkills {
+			if err := validateExternalSkillRoot(p.Path); err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, p)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil

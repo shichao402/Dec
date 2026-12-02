@@ -115,6 +115,9 @@ func (w *Writer) WriteAsset(in WriteAssetInput) (*WriteAssetOutput, error) {
 	if err := validateManifest(manifest, files); err != nil {
 		return nil, err
 	}
+	if manifest.Mirror != nil {
+		return nil, ErrReadOnlyMirror
+	}
 	if err := scanForPlaintextSecrets(files); err != nil {
 		return nil, err
 	}
@@ -135,6 +138,9 @@ func (w *Writer) WriteAsset(in WriteAssetInput) (*WriteAssetOutput, error) {
 	var commit string
 	revision, err := w.store.Update(in.Author, func(tx *ssot.Tx) (string, error) {
 		if err := tx.EnsureRevision(in.BaseRevision); err != nil {
+			return "", err
+		}
+		if err := ensureOwnBundle(tx, in.Bundle); err != nil {
 			return "", err
 		}
 		// 事务内复核密钥引用，防止在快照与提交之间有人删了密钥。
@@ -197,6 +203,10 @@ func (w *Writer) DeleteAsset(in DeleteAssetInput) (*WriteAssetOutput, error) {
 		current, err := ssot.ReadYAML[ssot.BundleManifest](tx.Store(), path.Join(dir, ssot.FileManifest))
 		if err != nil {
 			return "", err
+		}
+
+		if current.Mirror != nil {
+			return "", ErrReadOnlyMirror
 		}
 
 		// 找出目标条目；同时确认它确实存在于当前 manifest 里。
@@ -320,6 +330,9 @@ func (w *Writer) EditFile(in EditFileInput) (*EditFileOutput, error) {
 			}
 			return "", err
 		}
+		if manifest.Mirror != nil {
+			return "", ErrReadOnlyMirror
+		}
 		if !ownedByItem(manifest, rel) {
 			return "", fmt.Errorf("%w: bundle %q 里没有文件 %q（新增文件请用 dec_write_asset）",
 				ssot.ErrNotFound, in.Bundle, rel)
@@ -411,6 +424,9 @@ func (w *Writer) DeleteBundle(in DeleteBundleInput) (*WriteAssetOutput, error) {
 	}
 	revision, err := w.store.Update(in.Author, func(tx *ssot.Tx) (string, error) {
 		if err := tx.EnsureRevision(in.BaseRevision); err != nil {
+			return "", err
+		}
+		if err := ensureOwnBundle(tx, in.Bundle); err != nil {
 			return "", err
 		}
 		if err := tx.DeleteDir(ssot.AssetDir(in.Bundle)); err != nil {
@@ -686,6 +702,9 @@ func validateManifest(m ssot.BundleManifest, files []AssetFile) error {
 		if !paths[item.Path] {
 			return fmt.Errorf("%w: 条目 %q 的内容文件缺失", ErrSchema, item.Path)
 		}
+	}
+	if m.Mirror != nil {
+		return validateMirror(m, files)
 	}
 	return nil
 }

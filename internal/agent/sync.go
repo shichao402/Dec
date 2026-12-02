@@ -377,7 +377,7 @@ func (s *Syncer) syncOnce(ctx context.Context) error {
 	s.mu.Unlock()
 
 	// 按云端上一轮给的形状现场算哈希（需求 5.2）。
-	manifest := BuildManifest(checks)
+	manifest := s.projectManifest(checks)
 
 	in := proto.SyncRequest{
 		Revision:    rev,
@@ -454,7 +454,7 @@ func (s *Syncer) watchLocal(ctx context.Context, checks, initial []proto.Manifes
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			now := hashIndex(BuildManifest(checks))
+			now := hashIndex(s.projectManifest(checks))
 			if sameIndex(base, now) {
 				continue
 			}
@@ -466,6 +466,16 @@ func (s *Syncer) watchLocal(ctx context.Context, checks, initial []proto.Manifes
 			return
 		}
 	}
+}
+
+func (s *Syncer) projectManifest(checks []proto.ManifestEntry) []proto.ManifestEntry {
+	s.mu.Lock()
+	resolver := s.resolver
+	s.mu.Unlock()
+	if resolver == nil {
+		return BuildManifest(checks)
+	}
+	return buildManifest(checks, resolver.hashLanding)
 }
 
 // hashIndex 把清单投影成 ID -> 哈希，便于比较。
@@ -492,9 +502,12 @@ func sameIndex(a, b map[string]string) bool {
 
 // applyBatch 落地一个 batch，返回回执结果与 revision。
 func (s *Syncer) applyBatch(b proto.Batch) ([]proto.AckResult, string) {
+	s.mu.Lock()
+	writer := s.writer
+	s.mu.Unlock()
 	results := make([]proto.AckResult, 0, len(b.Files)+len(b.Deletes))
 	for _, f := range b.Files {
-		res, err := s.writer.Apply(f)
+		res, err := writer.Apply(f)
 		if err != nil {
 			s.opts.Logf("写入 %s 失败: %v", f.ID, err)
 			results = append(results, proto.AckResult{
@@ -516,7 +529,7 @@ func (s *Syncer) applyBatch(b proto.Batch) ([]proto.AckResult, string) {
 		})
 	}
 	for _, f := range b.Deletes {
-		if _, err := s.writer.Remove(f); err != nil {
+		if _, err := writer.Remove(f); err != nil {
 			s.opts.Logf("删除 %s 失败: %v", f.ID, err)
 			results = append(results, proto.AckResult{
 				ID:    f.ID,

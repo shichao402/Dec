@@ -82,6 +82,7 @@ const instructions = `Dec 是用户的个人资产与密钥仓库。你通过这
 - dec_write_asset 是整体替换语义，只用于新建 bundle、增删文件或改 manifest 这类结构性改动：一个 bundle 提交后，它的内容就等于你这次给出的条目集合，少给的条目会被删除。
 - 每次写入都会立即推送到该用户所有在线设备，并进入 git 审计与历史。写完不能悄悄撤回，只能再写一次。
 - 删除单个条目请用 dec_delete_asset_item，它只按路径删一条，不会波及其他条目。
+- 带 mirror 的 bundle 是第三方 Skill 只读镜像。你可以读取来源与提交，用 dec_put_project 更新目标项目订阅并保留已有 bundle，不能改镜像或将它作为用户平面 Skill 安装。来源更新由管理面预览并确认。
 - 本地工具清单只是第一道限制，服务端会再判定一次权限。被拒绝时错误信息里会写明原因。`
 
 // registerTools 注册最小工具集（需求 1.4）。
@@ -344,16 +345,18 @@ func textReadAsset(out json.RawMessage) (json.RawMessage, error) {
 		Base64     bool   `json:"base64,omitempty"`
 	}
 	resp := struct {
-		Bundle   string             `json:"bundle"`
-		Revision string             `json:"revision"`
-		Manifest string             `json:"manifest,omitempty"`
-		Items    []proto.AssetEntry `json:"items"`
-		Files    []file             `json:"files"`
+		Bundle   string                   `json:"bundle"`
+		Revision string                   `json:"revision"`
+		Manifest string                   `json:"manifest,omitempty"`
+		Items    []proto.AssetEntry       `json:"items"`
+		Files    []file                   `json:"files"`
+		Mirror   *proto.SkillMirrorSource `json:"mirror,omitempty"`
 	}{
 		Bundle:   in.Bundle,
 		Revision: in.Revision,
 		Manifest: string(in.Manifest),
 		Items:    in.Items,
+		Mirror:   in.Mirror,
 		Files:    make([]file, 0, len(in.Files)),
 	}
 	for _, f := range in.Files {

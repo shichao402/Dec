@@ -181,17 +181,13 @@ func (r *Renderer) RenderDevice(dev ssot.Device) (*Rendered, error) {
 
 	for _, bundle := range order {
 		u := uses[bundle]
-		manifest, err := r.writer.ReadManifest(bundle)
+		manifest, rawFiles, _, err := r.writer.ReadBundle(bundle)
 		if err != nil {
 			if errors.Is(err, ssot.ErrNotFound) {
 				// 订阅了一个不存在的 bundle：属于配置错误，跳过并告警，不阻塞其它内容下发。
 				alerts = append(alerts, Alert{ID: "bundle:" + bundle, Reason: "bundle 不存在"})
 				continue
 			}
-			return nil, err
-		}
-		rawFiles, err := r.writer.ReadBundleFiles(bundle)
-		if err != nil {
 			return nil, err
 		}
 		content := make(map[string][]byte, len(rawFiles))
@@ -207,7 +203,7 @@ func (r *Renderer) RenderDevice(dev ssot.Device) (*Rendered, error) {
 				continue
 			}
 			var targets []proto.Target
-			if u.user && hasPlane(item, ssot.PlaneUser) {
+			if manifest.Mirror == nil && u.user && hasPlane(item, ssot.PlaneUser) {
 				for _, h := range hosts {
 					targets = append(targets, proto.Target{
 						Plan: proto.PlanUser,
@@ -237,7 +233,11 @@ func (r *Renderer) RenderDevice(dev ssot.Device) (*Rendered, error) {
 			}
 
 			for _, p := range pieces {
-				rendered, hasSecret, err := ctx.render(p.raw)
+				rendered, hasSecret := p.raw, false
+				var err error
+				if manifest.Mirror == nil {
+					rendered, hasSecret, err = ctx.render(p.raw)
+				}
 				if err != nil {
 					// 需求 4.5：密钥解密失败时保留上一次成功的结果，不用空值渲染。
 					// 这里跳过该条目，代理因此不会动对应落点。
@@ -275,7 +275,7 @@ func (r *Renderer) RenderDevice(dev ssot.Device) (*Rendered, error) {
 						alerts = append(alerts, Alert{ID: pf.ID, Reason: conflict})
 						continue
 					}
-				} else {
+				} else if manifest.Mirror == nil {
 					// 说明行在这里加，而不是在代理落盘时加（需求 6.4）。
 					//
 					// 代理加说明会让它的"写下内容"比"收到内容"多一行：代理按写下的

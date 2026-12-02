@@ -206,6 +206,15 @@ func (p *ProjectStore) SetSubscriptions(deviceID string, bundles []string, autho
 		if idx < 0 {
 			return "", fmt.Errorf("%w: 设备 %s", ssot.ErrNotFound, deviceID)
 		}
+		for _, bundle := range clean {
+			m, err := ssot.ReadYAML[ssot.BundleManifest](tx.Store(), ssot.AssetDir(bundle)+"/"+ssot.FileManifest)
+			if err != nil && !errors.Is(err, ssot.ErrNotFound) {
+				return "", err
+			}
+			if m.Mirror != nil {
+				return "", fmt.Errorf("%w: 第三方 Skill 镜像 %q 只能按项目订阅", ErrBadProject, bundle)
+			}
+		}
 		table.Devices[idx].UserBundles = clean
 		saved = table.Devices[idx]
 		return fmt.Sprintf("修改设备 %s 的用户平面订阅", deviceID), tx.WriteJSON(ssot.FileDevices, table)

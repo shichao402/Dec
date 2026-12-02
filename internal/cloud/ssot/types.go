@@ -10,7 +10,11 @@
 // 加密后的密钥可以安全地进入 git 历史，明文永远不进仓库。
 package ssot
 
-import "time"
+import (
+	"time"
+
+	"github.com/shichao402/Dec/internal/proto"
+)
 
 // 目录与文件名约定。
 const (
@@ -110,6 +114,8 @@ type BundleManifest struct {
 	Revision string `yaml:"revision,omitempty" json:"revision,omitempty"`
 	// Items 是本 bundle 声明的全部托管条目。
 	Items []ManifestItem `yaml:"items" json:"items"`
+	// Mirror is set only by the cloud importer, never by ordinary asset writes.
+	Mirror *proto.SkillMirrorSource `yaml:"mirror,omitempty" json:"mirror,omitempty"`
 }
 
 // ManifestItem 描述一条托管条目。删除一条资产就是把它从 manifest 里移除。

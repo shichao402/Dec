@@ -173,10 +173,11 @@ func (s *Server) mEditAssetFile(req *proto.Request, payload any, dev ssot.Device
 
 // BundleInfo 是管理面看到的 bundle 概要。
 type BundleInfo struct {
-	Name    string   `json:"name"`
-	Items   int      `json:"items"`
-	Kinds   []string `json:"kinds"`
-	Pending bool     `json:"pending,omitempty"`
+	Name    string                   `json:"name"`
+	Items   int                      `json:"items"`
+	Kinds   []string                 `json:"kinds"`
+	Pending bool                     `json:"pending,omitempty"`
+	Mirror  *proto.SkillMirrorSource `json:"mirror,omitempty"`
 }
 
 // ListAssetsResponse 是资产列表。
@@ -203,9 +204,10 @@ func (s *Server) mListAssets(req *proto.Request, dev ssot.Device) *proto.Respons
 			kinds[string(item.Kind)] = true
 		}
 		out = append(out, BundleInfo{
-			Name:  name,
-			Items: len(m.Items),
-			Kinds: sortedKeys(kinds),
+			Name:   name,
+			Items:  len(m.Items),
+			Kinds:  sortedKeys(kinds),
+			Mirror: m.Mirror,
 		})
 	}
 	return okPayload(req.ID, &ListAssetsResponse{Bundles: out})
@@ -255,22 +257,14 @@ func (s *Server) mReadAsset(req *proto.Request, payload any, dev ssot.Device) *p
 	if bundle == "" {
 		return proto.Fail(req.ID, proto.ErrInvalid, "bundle 不能为空")
 	}
-	// revision 取仓库 HEAD，与写入时 base_revision 的比较对象（Tx.EnsureRevision）
-	// 一致。必须在读文件之前取：中间若有别的写入，调用方回传的旧 HEAD 只会让
-	// 写入被拒，不会让它基于过期内容成功。manifest.yaml 里的 revision 字段
-	// 通常为空，不能拿来做乐观并发。
-	head := s.assets.CurrentRevision()
-	manifest, err := s.assets.ReadManifest(bundle)
-	if err != nil {
-		return failFromError(req.ID, err)
-	}
-	files, err := s.assets.ReadBundleFiles(bundle)
+	manifest, files, head, err := s.assets.ReadBundle(bundle)
 	if err != nil {
 		return failFromError(req.ID, err)
 	}
 	out := &proto.ReadAssetResponse{
 		Bundle:   bundle,
 		Revision: head,
+		Mirror:   manifest.Mirror,
 		Items:    make([]proto.AssetEntry, 0, len(manifest.Items)),
 		Files:    make([]proto.AssetItem, 0, len(files)),
 	}
