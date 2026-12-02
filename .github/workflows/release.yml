@@ -438,7 +438,8 @@ jobs:
     # 时 github.ref 依然是 refs/tags/v1.4.1，前缀判断照样成立，而 environment
     # 的分支策略同样只认 v* 前缀。两道闸门会把「清理历史」误判成「发布旧版本」，
     # 把当年的旧二进制装到生产机上。
-    if: ${{ !github.event.deleted && startsWith(github.ref, 'refs/tags/v') }}
+    # 主构建成功就允许部署：默认 success() 还会检查已降级处理的可选托盘作业。
+    if: ${{ !cancelled() && needs.build.result == 'success' && !github.event.deleted && startsWith(github.ref, 'refs/tags/v') }}
     steps:
       - uses: actions/checkout@v4
 

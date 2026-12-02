@@ -388,6 +388,12 @@ func TestDeletingTagIsNotRelease(t *testing.T) {
 	if len(doc.Jobs) == 0 {
 		t.Fatal("release.yml 里没有 job，解析可能失败")
 	}
+	deployCondition := doc.Jobs["deploy"].If
+	for _, condition := range []string{"!cancelled()", "needs.build.result == 'success'", "startsWith(github.ref, 'refs/tags/v')"} {
+		if !strings.Contains(deployCondition, condition) {
+			t.Errorf("deploy 的 if 缺少 %q；必须显式检查主构建、取消状态与发布标签（当前: %q）", condition, deployCondition)
+		}
+	}
 	for name, job := range doc.Jobs {
 		if !strings.Contains(job.If, "!github.event.deleted") {
 			t.Errorf("job %s 的 if 没有排除删除事件，删 tag 会被当成发版（当前: %q）",
