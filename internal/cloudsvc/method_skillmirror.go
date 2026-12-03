@@ -9,7 +9,7 @@ import (
 )
 
 // Manage sources only from the administration UI or host CLI. MCP can read
-// published mirror metadata and reuse ordinary project subscription tools.
+// published mirror metadata and reuse ordinary subscription tools.
 func (s *Server) mSkillMirror(r *http.Request, req *proto.Request, in *proto.SkillMirrorRequest, dev ssot.Device) *proto.Response {
 	if (req.Source != proto.SourceAdmin && req.Source != proto.SourceHostCLI) || dev.Kind != ssot.DeviceMine {
 		return proto.Fail(req.ID, proto.ErrForbidden, "仅本人设备的管理入口能预览或发布第三方 Skill 来源")

@@ -55,7 +55,7 @@ func mirrorOwnership(current, next ssot.BundleManifest) error {
 	return fmt.Errorf("%w: bundle %q 已有不同的所有者，请另取 bundle 名称", ssot.ErrConflict, next.Name)
 }
 
-func (w *Writer) skillMirrorCandidate(ctx context.Context, in proto.SkillMirrorRequest) (ssot.BundleManifest, []AssetFile, string, error) {
+func (w *Writer) skillMirrorCandidate(ctx context.Context, in proto.SkillMirrorRequest, scope ssot.Plane) (ssot.BundleManifest, []AssetFile, string, error) {
 	var m ssot.BundleManifest
 	if err := ssot.ValidateBundle(in.Bundle); err != nil {
 		return m, nil, "", err
@@ -68,9 +68,9 @@ func (w *Writer) skillMirrorCandidate(ctx context.Context, in proto.SkillMirrorR
 	if err != nil {
 		return m, nil, "", err
 	}
-	m = ssot.BundleManifest{Name: in.Bundle, Mirror: &s}
+	m = ssot.BundleManifest{Name: in.Bundle, Scope: scope, Mirror: &s}
 	for _, name := range s.Skills {
-		m.Items = append(m.Items, ssot.ManifestItem{Kind: ssot.KindSkill, Name: name, Path: "skills/" + name, Planes: []ssot.Plane{ssot.PlaneProject}})
+		m.Items = append(m.Items, ssot.ManifestItem{Kind: ssot.KindSkill, Name: name, Path: "skills/" + name, Planes: []ssot.Plane{scope}})
 	}
 	if err := validateManifest(m, files); err != nil {
 		return m, nil, "", err
@@ -87,19 +87,38 @@ func (w *Writer) skillMirrorCandidate(ctx context.Context, in proto.SkillMirrorR
 	return m, files, ssot.SumHex(data), nil
 }
 
+func mirrorScope(current ssot.BundleManifest, requested string) (ssot.Plane, error) {
+	scope := ssot.Plane(requested)
+	old := current.DistributionScope()
+	if scope == "" && current.Mirror != nil {
+		scope = old
+	}
+	if !scope.Valid() {
+		return "", fmt.Errorf("%w: 导入镜像时必须选择项目平面或用户平面", ErrSchema)
+	}
+	if current.Mirror != nil && old != scope {
+		return "", fmt.Errorf("%w: 更新来源不能切换分发平面，请使用分发平面变更", ssot.ErrConflict)
+	}
+	return scope, nil
+}
+
 func (w *Writer) PreviewSkillMirror(ctx context.Context, in proto.SkillMirrorRequest) (*proto.SkillMirrorPreview, error) {
-	m, files, digest, err := w.skillMirrorCandidate(ctx, in)
+	current, old, revision, err := w.ReadBundle(in.Bundle)
+	if err != nil && !errors.Is(err, ssot.ErrNotFound) {
+		return nil, err
+	}
+	scope, err := mirrorScope(current, in.Scope)
 	if err != nil {
 		return nil, err
 	}
-	current, old, revision, err := w.ReadBundle(in.Bundle)
-	if err != nil && !errors.Is(err, ssot.ErrNotFound) {
+	m, files, digest, err := w.skillMirrorCandidate(ctx, in, scope)
+	if err != nil {
 		return nil, err
 	}
 	if err := mirrorOwnership(current, m); err != nil {
 		return nil, err
 	}
-	return &proto.SkillMirrorPreview{Bundle: in.Bundle, Source: *m.Mirror, Current: current.Mirror,
+	return &proto.SkillMirrorPreview{Bundle: in.Bundle, Scope: string(scope), Source: *m.Mirror, Current: current.Mirror,
 		Digest: digest, BaseRevision: revision, Changes: mirrorChanges(old, files)}, nil
 }
 
@@ -107,7 +126,15 @@ func (w *Writer) PublishSkillMirror(ctx context.Context, in proto.SkillMirrorReq
 	if in.Source.Commit == "" || in.BaseRevision == "" || len(in.Digest) != len(ssot.Prefix)+64 {
 		return nil, fmt.Errorf("%w: 必须先预览，再提交预览给出的 SHA、摘要及 base_revision", ErrSchema)
 	}
-	m, files, digest, err := w.skillMirrorCandidate(ctx, in)
+	current, err := w.ReadManifest(in.Bundle)
+	if err != nil && !errors.Is(err, ssot.ErrNotFound) {
+		return nil, err
+	}
+	scope, err := mirrorScope(current, in.Scope)
+	if err != nil {
+		return nil, err
+	}
+	m, files, digest, err := w.skillMirrorCandidate(ctx, in, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -125,6 +152,10 @@ func (w *Writer) PublishSkillMirror(ctx context.Context, in proto.SkillMirrorReq
 		if err := mirrorOwnership(current, m); err != nil {
 			return "", err
 		}
+		if _, err := mirrorScope(current, string(scope)); err != nil {
+			return "", err
+		}
+		m.LandingEpoch = current.LandingEpoch
 		if err := checkEntryConflicts(tx, in.Bundle, m); err != nil {
 			return "", err
 		}

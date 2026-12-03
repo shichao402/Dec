@@ -3,6 +3,8 @@ package assets
 import (
 	"errors"
 	"testing"
+
+	"github.com/shichao402/Dec/internal/cloud/ssot"
 )
 
 // description 写成多行时，整包写入与单文件编辑都必须拒绝：With 等宿主只认
@@ -12,7 +14,7 @@ func TestDescriptionMustBeSingleLine(t *testing.T) {
 
 	folded := []byte("---\nname: demo\ndescription: >\n  第一行\n  第二行\n---\n# Demo\n")
 	_, err := w.WriteAsset(WriteAssetInput{
-		Bundle: "woa",
+		Bundle: "woa", Scope: ssot.PlaneUser,
 		Files:  []AssetFile{{Path: "demo/SKILL.md", Content: folded}},
 		Author: author(),
 	})
@@ -22,7 +24,7 @@ func TestDescriptionMustBeSingleLine(t *testing.T) {
 
 	single := []byte("---\nname: demo\ndescription: 第一行 第二行\n---\n# Demo\n")
 	if _, err := w.WriteAsset(WriteAssetInput{
-		Bundle: "woa",
+		Bundle: "woa", Scope: ssot.PlaneUser,
 		Files:  []AssetFile{{Path: "demo/SKILL.md", Content: single}},
 		Author: author(),
 	}); err != nil {

@@ -32,7 +32,7 @@ func TestSkillMirrorObsidianProjectMCP(t *testing.T) {
 	}
 	h := newHarness(t, "1.0.0")
 	cert := h.registerDevice("dev-a", "test")
-	in := &proto.SkillMirrorRequest{Bundle: "obsidian-skills", Source: proto.SkillMirrorSource{
+	in := &proto.SkillMirrorRequest{Bundle: "obsidian-skills", Scope: "project", Source: proto.SkillMirrorSource{
 		Repository: "obsidianmd/obsidian-skills", Directory: "plugins/obsidian/skills",
 		Skills: []string{"obsidian-markdown", "obsidian-bases", "json-canvas"}, Commit: commit,
 	}}

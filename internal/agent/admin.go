@@ -63,6 +63,12 @@ textarea { min-height:120px; font-family:ui-monospace, SFMono-Regular, Menlo, mo
 .tag.ok { color:var(--ok); border-color:currentColor; }
 .tag.bad { color:var(--bad); border-color:currentColor; }
 .tag.warn { color:var(--warn); border-color:currentColor; }
+.project-head { display:flex; align-items:baseline; justify-content:space-between; gap:8px 16px; flex-wrap:wrap; }
+.card .project-title { margin:0; font-size:15px; font-weight:600; color:var(--txt); overflow-wrap:anywhere; }
+.project-meta { color:var(--mut); overflow-wrap:anywhere; }
+.project-details { margin:10px 0 0; }
+.project-hint { margin:8px 0 0; }
+.project-card .toolbar { margin:12px 0 0; }
 .mask { font-family:ui-monospace, monospace; color:var(--mut); letter-spacing:.15em; }
 .empty { color:var(--mut); padding:18px 0; text-align:center; font-size:13px; }
 .err { color:var(--bad); font-size:13px; }
@@ -120,10 +126,16 @@ dialog::backdrop { background:rgba(0,0,0,.4); }
     </div>
     <div class="card">
       <h3>第三方 Skill 来源</h3>
-      <p class="sub">仅支持公开 GitHub 仓库中的文档型 Skill。预览不会写入；发布后的只读镜像仅供项目订阅。</p>
+      <p class="sub">仅支持公开 GitHub 仓库中的文档型 Skill。预览不会写入。导入时选择项目或用户平面，镜像内容始终只读。</p>
       <form id="mirrorForm" onsubmit="previewSkillMirror(event)">
         <label for="mirrorBundle">镜像 bundle 名</label>
         <input id="mirrorBundle" placeholder="例如 obsidian-skills" required>
+        <label for="mirrorScope">分发平面</label>
+        <select id="mirrorScope" required>
+          <option value="">请选择分发平面</option>
+          <option value="project">项目平面（按项目订阅）</option>
+          <option value="user">用户平面（按设备全局订阅）</option>
+        </select>
         <label for="mirrorRepo">GitHub 仓库</label>
         <input id="mirrorRepo" placeholder="例如 obsidianmd/obsidian-skills" required>
         <label for="mirrorDir">Skill 上级目录（仓库根填 .）</label>
@@ -186,20 +198,12 @@ dialog::backdrop { background:rgba(0,0,0,.4); }
 
   <section id="page-projects">
     <h2>项目</h2>
-    <p class="sub">项目登记决定项目平面资产落在哪个目录。路径必须在本机已登记。</p>
-    <div class="card">
-      <h3>本机项目登记</h3>
-      <div class="toolbar">
-        <button class="pri" onclick="addLocalProject()">登记项目</button>
-        <button id="reviewLocalProject" class="act" hidden>查看待确认的项目登记</button>
-      </div>
-      <div id="localProjects"></div>
+    <p class="sub">在项目卡片上管理订阅。首次同步前，在项目所在设备确认目录授权。</p>
+    <div class="toolbar">
+      <button class="pri" onclick="addCloudProject()">新增项目</button>
+      <button id="reviewLocalProject" class="act" hidden>查看待确认的本机授权</button>
     </div>
-    <div class="card">
-      <h3>云端项目与订阅</h3>
-      <div class="toolbar"><button class="pri" onclick="addCloudProject()">登记云端项目</button></div>
-      <div id="cloudProjects"></div>
-    </div>
+    <div id="projectCards" aria-live="polite"></div>
     <div class="card">
       <h3>用户平面订阅</h3>
       <p class="sub" style="margin:0 0 12px">决定每台设备拿到哪些 bundle。只接收设备默认为空。</p>

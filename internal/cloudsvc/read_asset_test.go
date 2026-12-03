@@ -18,7 +18,7 @@ func TestReadAssetReturnsContent(t *testing.T) {
 
 	write := &proto.Request{ID: "w1", Protocol: proto.Version, Method: proto.MethodWriteAsset, Source: proto.SourceAdmin}
 	if err := write.EncodePayload(&proto.AssetPayload{
-		Bundle: "woa",
+		Bundle: "woa", Scope: "user",
 		Items: []proto.AssetItem{
 			{Path: "style.md", Content: []byte("# style\n")},
 			{Path: "demo/SKILL.md", Content: []byte("# demo\n")},
@@ -84,7 +84,7 @@ func TestReadAssetKeepsSecretPlaceholder(t *testing.T) {
 
 	write := &proto.Request{ID: "w1", Protocol: proto.Version, Method: proto.MethodWriteAsset, Source: proto.SourceAdmin}
 	if err := write.EncodePayload(&proto.AssetPayload{
-		Bundle: "woa",
+		Bundle: "woa", Scope: "user",
 		Items: []proto.AssetItem{
 			{Path: "mcp.md", Content: []byte("token={{secret:token}}\n")},
 		},
@@ -131,7 +131,7 @@ func TestReadAssetRevisionWorksAsBase(t *testing.T) {
 
 	write := &proto.Request{ID: "w1", Protocol: proto.Version, Method: proto.MethodWriteAsset, Source: proto.SourceAdmin}
 	if err := write.EncodePayload(&proto.AssetPayload{
-		Bundle:  "woa",
+		Bundle: "woa", Scope: "user",
 		Items:   []proto.AssetItem{{Path: "demo/SKILL.md", Content: []byte("# demo\nold line\n")}},
 		Message: "初始内容",
 	}); err != nil {
@@ -187,7 +187,7 @@ func TestReadAssetReturnsDescription(t *testing.T) {
 
 	write := &proto.Request{ID: "w1", Protocol: proto.Version, Method: proto.MethodWriteAsset, Source: proto.SourceAdmin}
 	if err := write.EncodePayload(&proto.AssetPayload{
-		Bundle: "woa",
+		Bundle: "woa", Scope: "user",
 		Items: []proto.AssetItem{
 			{Path: "demo/SKILL.md", Content: []byte("---\nname: demo\ndescription: 演示 skill。 用于测试。\n---\n# demo\n")},
 			{Path: "style.mdc", Content: []byte("---\ndescription: 风格规则\nglobs: ['*']\n---\nbody\n")},

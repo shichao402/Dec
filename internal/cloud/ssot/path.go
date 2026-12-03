@@ -79,5 +79,10 @@ func SafeRelPath(p string) error {
 // AssetDir 返回仓库内某个 bundle 的目录。
 func AssetDir(bundle string) string { return path.Join(DirAssets, bundle) }
 
+// BundleMigrationFile marks bundles whose retirements require guarded agents.
+func BundleMigrationFile(bundle string) string {
+	return path.Join(DirConfig, "bundle-migrations", bundle)
+}
+
 // SecretFile 返回仓库内某个密钥的路径。
 func SecretFile(name string) string { return path.Join(DirSecrets, name+".json") }

@@ -14,6 +14,7 @@ type SkillMirrorSource struct {
 // A preview never writes. Publish requires the exact source, digest and SSOT
 // revision returned by preview, so changed bytes or a stale review are rejected.
 type SkillMirrorRequest struct {
+	Scope        string            `json:"scope,omitempty"`
 	Bundle       string            `json:"bundle"`
 	Source       SkillMirrorSource `json:"source"`
 	Digest       string            `json:"digest,omitempty"`
@@ -27,6 +28,7 @@ type SkillMirrorChange struct {
 }
 
 type SkillMirrorPreview struct {
+	Scope        string              `json:"scope"`
 	Bundle       string              `json:"bundle"`
 	Source       SkillMirrorSource   `json:"source"`
 	Current      *SkillMirrorSource  `json:"current,omitempty"`

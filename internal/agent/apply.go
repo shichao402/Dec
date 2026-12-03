@@ -183,6 +183,18 @@ func (w *Writer) Remove(f proto.File) (*WriteResult, error) {
 		if !isWithin(w.home, full) {
 			continue // 外部项目只按项目期望与本机托管记录做清理。
 		}
+		if f.DeleteHash != "" {
+			match, changed, err := guardedLanding(full, f)
+			if err != nil {
+				return nil, err
+			}
+			if changed {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("保留 %q：不是未改动的 Dec 托管副本", full))
+			}
+			if !match {
+				continue
+			}
+		}
 		kind := classifyTarget(t)
 		if kind == credNone && t.Root == "" {
 			// 删除指令只带绝对路径，按落点位置归类（见 classifyAbsolute）。
@@ -219,6 +231,30 @@ func (w *Writer) Remove(f proto.File) (*WriteResult, error) {
 	sort.Strings(paths)
 	res.Paths = paths
 	return res, nil
+}
+
+// guardedLanding checks that the exact old managed content is still in a
+// regular file reached without going through a link. Missing means retired.
+func guardedLanding(full string, f proto.File) (matches, changed bool, err error) {
+	info, err := os.Lstat(full)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	if !info.Mode().IsRegular() || isProjectReparse(info) {
+		return false, true, nil
+	}
+	resolved, err := filepath.EvalSymlinks(full)
+	if err != nil {
+		return false, false, err
+	}
+	if cleanPathKey(resolved) != cleanPathKey(full) {
+		return false, true, nil
+	}
+	hash, err := HashFile(full, f.Format, f.Key)
+	return hash == f.DeleteHash, hash != "" && hash != f.DeleteHash, err
 }
 
 // removeEmptyParents 删除因删除文件而变空的 Dec 落点目录。

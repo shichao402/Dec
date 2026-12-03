@@ -48,6 +48,7 @@ func NewWriter(store *ssot.Store) *Writer { return &Writer{store: store} }
 // WriteAssetInput 是一次资产写入请求。
 type WriteAssetInput struct {
 	Bundle string
+	Scope  ssot.Plane
 	// Files 是这条 bundle 下的全部文件，路径相对 assets/<bundle>/。
 	// 这是整体替换语义：未出现在 Files 里的旧文件会被删除。
 	Files []AssetFile
@@ -112,9 +113,6 @@ func (w *Writer) WriteAsset(in WriteAssetInput) (*WriteAssetOutput, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := validateManifest(manifest, files); err != nil {
-		return nil, err
-	}
 	if manifest.Mirror != nil {
 		return nil, ErrReadOnlyMirror
 	}
@@ -140,7 +138,17 @@ func (w *Writer) WriteAsset(in WriteAssetInput) (*WriteAssetOutput, error) {
 		if err := tx.EnsureRevision(in.BaseRevision); err != nil {
 			return "", err
 		}
-		if err := ensureOwnBundle(tx, in.Bundle); err != nil {
+		current, err := w.ReadManifest(in.Bundle)
+		if err != nil && !errors.Is(err, ssot.ErrNotFound) {
+			return "", err
+		}
+		if current.Mirror != nil {
+			return "", ErrReadOnlyMirror
+		}
+		if err := bindScope(current, &manifest, in.Scope, len(in.Manifest) == 0); err != nil {
+			return "", err
+		}
+		if err := validateManifest(manifest, files); err != nil {
 			return "", err
 		}
 		// 事务内复核密钥引用，防止在快照与提交之间有人删了密钥。
@@ -559,11 +567,10 @@ func parseManifest(bundle string, raw []byte, files []AssetFile) (ssot.BundleMan
 // inferManifestExample 是推断失败时附在报错里的最小 manifest 写法。
 // 调用方（多半是 AI）只在出错时看到它，平时不占工具描述的篇幅。
 const inferManifestExample = "例如 env 条目：\n" +
-	"items:\n" +
+	"scope: user\nitems:\n" +
 	"  - kind: env\n" +
 	"    path: env/codebuddy.env\n" +
-	"    name: novoard-agent.codebuddy.env   # 落地文件名，全局唯一，只能用 [a-z0-9._-]\n" +
-	"    planes: [user]"
+	"    name: novoard-agent.codebuddy.env   # 落地文件名，全局唯一，只能用 [a-z0-9._-]"
 
 // inferredRuleExt 报告文件能否被推断成 rule。
 //
@@ -597,10 +604,9 @@ func inferManifest(bundle string, files []AssetFile) (ssot.BundleManifest, error
 			}
 			seen[top] = true
 			m.Items = append(m.Items, ssot.ManifestItem{
-				Kind:   ssot.KindSkill,
-				Path:   top,
-				Name:   top,
-				Planes: []ssot.Plane{ssot.PlaneUser},
+				Kind: ssot.KindSkill,
+				Path: top,
+				Name: top,
 			})
 			continue
 		}
@@ -613,10 +619,9 @@ func inferManifest(bundle string, files []AssetFile) (ssot.BundleManifest, error
 		}
 		seen[f.Path] = true
 		m.Items = append(m.Items, ssot.ManifestItem{
-			Kind:   ssot.KindRule,
-			Path:   f.Path,
-			Name:   strings.TrimSuffix(path.Base(f.Path), path.Ext(f.Path)),
-			Planes: []ssot.Plane{ssot.PlaneUser},
+			Kind: ssot.KindRule,
+			Path: f.Path,
+			Name: strings.TrimSuffix(path.Base(f.Path), path.Ext(f.Path)),
 		})
 	}
 	sort.Slice(m.Items, func(i, j int) bool { return m.Items[i].Path < m.Items[j].Path })
@@ -637,6 +642,9 @@ func hasSkillManifest(files []AssetFile, dir string) bool {
 func validateManifest(m ssot.BundleManifest, files []AssetFile) error {
 	if err := ssot.ValidateBundle(m.Name); err != nil {
 		return err
+	}
+	if m.Scope != "" && !m.Scope.Valid() {
+		return fmt.Errorf("%w: 不支持分发平面 %q", ErrSchema, m.Scope)
 	}
 	paths := map[string]bool{}
 	for _, f := range files {
@@ -664,6 +672,9 @@ func validateManifest(m ssot.BundleManifest, files []AssetFile) error {
 		seenPath[item.Path] = true
 		seenName[item.Name] = true
 
+		if m.Scope.Valid() && (len(item.Planes) != 1 || item.Planes[0] != m.Scope) {
+			return fmt.Errorf("%w: 条目 %q 的平面必须与 bundle 的 scope %q 一致", ErrSchema, item.Path, m.Scope)
+		}
 		if len(item.Planes) == 0 {
 			return fmt.Errorf("%w: 条目 %q 未声明平面", ErrSchema, item.Path)
 		}

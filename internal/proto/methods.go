@@ -61,6 +61,7 @@ var methods = map[Method]func() any{
 	MethodListAssets:       func() any { return &struct{}{} },
 	MethodReadAsset:        func() any { return &ReadAssetRequest{} },
 	MethodSkillMirror:      func() any { return &SkillMirrorRequest{} },
+	MethodBundleScope:      func() any { return &BundleScopeRequest{} },
 	MethodHistory:          func() any { return &HistoryRequest{} },
 	MethodRollback:         func() any { return &RollbackRequest{} },
 	MethodDevices:          func() any { return &struct{}{} },

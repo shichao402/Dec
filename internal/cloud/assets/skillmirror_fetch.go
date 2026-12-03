@@ -222,7 +222,11 @@ func validateMirror(m ssot.BundleManifest, files []AssetFile) error {
 	for i, name := range source.Skills {
 		it := m.Items[i]
 		dir := "skills/" + name
-		if it.Kind != ssot.KindSkill || it.Path != dir || it.Name != name || len(it.Planes) != 1 || it.Planes[0] != ssot.PlaneProject || len(it.Host) != 0 {
+		scope := m.Scope
+		if scope == "" {
+			scope = ssot.PlaneProject // historical mirrors were project-only
+		}
+		if it.Kind != ssot.KindSkill || it.Path != dir || it.Name != name || len(it.Planes) != 1 || it.Planes[0] != scope || len(it.Host) != 0 {
 			return fmt.Errorf("%w: 第三方条目必须是声明中选取的项目级 Skill", ErrSchema)
 		}
 		roots[dir] = false

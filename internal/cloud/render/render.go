@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/shichao402/Dec/internal/cloud/assets"
 	"github.com/shichao402/Dec/internal/cloud/crypt"
@@ -123,6 +124,30 @@ func (r *Rendered) index() map[string]File {
 // 设备只拿到自己订阅的内容：用户平面看 Device.UserBundles，
 // 项目平面看该设备下每个 Project 的 Bundles。
 func (r *Renderer) RenderDevice(dev ssot.Device) (*Rendered, error) {
+	return r.renderSnapshot(dev, false)
+}
+
+func (r *Renderer) renderSnapshot(dev ssot.Device, reloadDevice bool) (out *Rendered, err error) {
+	err = r.store.ReadSnapshot(func() error {
+		if reloadDevice {
+			devices, err := r.devices()
+			if err != nil {
+				return err
+			}
+			for _, current := range devices {
+				if current.ID == dev.ID {
+					dev = current
+					break
+				}
+			}
+		}
+		out, err = r.renderDevice(dev)
+		return err
+	})
+	return
+}
+
+func (r *Renderer) renderDevice(dev ssot.Device) (*Rendered, error) {
 	if dev.Revoked {
 		// 已吊销的设备不再有任何期望状态，也不允许被下发。
 		return nil, fmt.Errorf("%w: 设备 %s 已吊销", ssot.ErrNotFound, dev.ID)
@@ -184,7 +209,7 @@ func (r *Renderer) RenderDevice(dev ssot.Device) (*Rendered, error) {
 
 	for _, bundle := range order {
 		u := uses[bundle]
-		manifest, rawFiles, _, err := r.writer.ReadBundle(bundle)
+		manifest, err := r.writer.ReadManifest(bundle)
 		if err != nil {
 			if errors.Is(err, ssot.ErrNotFound) {
 				// 订阅了一个不存在的 bundle：属于配置错误，跳过并告警，不阻塞其它内容下发。
@@ -192,6 +217,15 @@ func (r *Renderer) RenderDevice(dev ssot.Device) (*Rendered, error) {
 				continue
 			}
 			return nil, err
+		}
+		rawFiles, err := r.writer.ReadBundleFiles(bundle)
+		if err != nil {
+			return nil, err
+		}
+		scope := manifest.DistributionScope()
+		landingBundle := bundle
+		if manifest.LandingEpoch != "" {
+			landingBundle += ":@" + manifest.LandingEpoch
 		}
 		content := make(map[string][]byte, len(rawFiles))
 		for _, f := range rawFiles {
@@ -202,11 +236,11 @@ func (r *Renderer) RenderDevice(dev ssot.Device) (*Rendered, error) {
 			// 决定这条条目要落到哪些平面。宿主表只算一次。
 			hosts, err := hostsFor(item)
 			if err != nil {
-				alerts = append(alerts, Alert{ID: itemID(bundle, item), Reason: err.Error()})
+				alerts = append(alerts, Alert{ID: itemID(landingBundle, item), Reason: err.Error()})
 				continue
 			}
 			var targets []proto.Target
-			if manifest.Mirror == nil && u.user && hasPlane(item, ssot.PlaneUser) {
+			if scope != ssot.PlaneProject && u.user && hasPlane(item, ssot.PlaneUser) {
 				for _, h := range hosts {
 					targets = append(targets, proto.Target{
 						Plan: proto.PlanUser,
@@ -214,7 +248,7 @@ func (r *Renderer) RenderDevice(dev ssot.Device) (*Rendered, error) {
 					})
 				}
 			}
-			if hasPlane(item, ssot.PlaneProject) {
+			if scope != ssot.PlaneUser && hasPlane(item, ssot.PlaneProject) {
 				for _, pid := range u.projIDs {
 					for _, h := range hosts {
 						targets = append(targets, proto.Target{
@@ -230,9 +264,9 @@ func (r *Renderer) RenderDevice(dev ssot.Device) (*Rendered, error) {
 				continue
 			}
 
-			pieces, err := piecesOf(bundle, item, content)
+			pieces, err := piecesOf(landingBundle, item, content)
 			if err != nil {
-				alerts = append(alerts, Alert{ID: itemID(bundle, item), Reason: err.Error()})
+				alerts = append(alerts, Alert{ID: itemID(landingBundle, item), Reason: err.Error()})
 				continue
 			}
 
@@ -376,6 +410,16 @@ func firstKeyConflict(seen map[string]string, pf proto.File) string {
 		}
 	}
 	return ""
+}
+
+// scopedLanding decodes server-issued asset IDs without conflating the epoch
+// with the bundle or source path.
+func scopedLanding(id string) (bundle string, moved bool) {
+	if rest, ok := strings.CutPrefix(id, "asset:"); ok {
+		bundle, rest, _ = strings.Cut(rest, ":")
+		moved = strings.HasPrefix(rest, "@") && strings.Contains(rest, ":")
+	}
+	return
 }
 
 // itemID 返回条目的稳定标识前缀，用于告警定位。

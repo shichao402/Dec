@@ -118,7 +118,7 @@ func dev(id string, bundles ...string) ssot.Device {
 // TestRenderSkillAndRule 覆盖 skill 目录展开、rule 单文件、宿主展开。
 func TestRenderSkillAndRule(t *testing.T) {
 	f := newFixture(t)
-	f.writeBundle(t, "woa", []assets.AssetFile{
+	seedLegacyBundle(t, f.store, "woa", []assets.AssetFile{
 		{Path: "demo/SKILL.md", Content: []byte("# Demo\n")},
 		{Path: "demo/run.sh", Content: []byte("echo hi\n")},
 		{Path: "style.mdc", Content: []byte("always be terse\n")},

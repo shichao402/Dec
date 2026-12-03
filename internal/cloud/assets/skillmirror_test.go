@@ -74,7 +74,7 @@ func TestSkillMirrorPreviewPublishAndRollback(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(data))}, nil
 	})}
-	in := proto.SkillMirrorRequest{Bundle: "mirror", Source: source}
+	in := proto.SkillMirrorRequest{Bundle: "mirror", Scope: "project", Source: source}
 	in.Source.Commit = ""
 	head := w.CurrentRevision()
 	p, err := w.PreviewSkillMirror(t.Context(), in)
@@ -178,7 +178,7 @@ func TestSkillMirrorOfficialObsidian(t *testing.T) {
 		t.Skip("set DEC_TEST_OBSIDIAN_COMMIT to a full reviewed SHA")
 	}
 	w, _ := newTestWriter(t)
-	in := proto.SkillMirrorRequest{Bundle: "obsidian-skills", Source: proto.SkillMirrorSource{
+	in := proto.SkillMirrorRequest{Bundle: "obsidian-skills", Scope: "user", Source: proto.SkillMirrorSource{
 		Repository: "obsidianmd/obsidian-skills", Directory: "plugins/obsidian/skills",
 		Skills: []string{"obsidian-markdown", "obsidian-bases", "json-canvas"}, Commit: commit,
 	}}
@@ -188,7 +188,7 @@ func TestSkillMirrorOfficialObsidian(t *testing.T) {
 	}
 	in.Digest, in.BaseRevision = p.Digest, p.BaseRevision
 	saved, err := w.PublishSkillMirror(t.Context(), in, author())
-	if err != nil || len(saved.Manifest.Items) != 3 {
-		t.Fatalf("official snapshot was not published to test SSOT: %+v, %v", saved, err)
+	if err != nil || len(saved.Manifest.Items) != 3 || saved.Manifest.Scope != ssot.PlaneUser {
+		t.Fatalf("official snapshot was not published to the user plane in test SSOT: %+v, %v", saved, err)
 	}
 }

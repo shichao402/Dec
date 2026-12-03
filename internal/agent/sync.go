@@ -411,11 +411,12 @@ func (s *Syncer) syncOnce(ctx context.Context) error {
 	s.projectMu.Unlock()
 
 	in := proto.SyncRequest{
-		Revision:    rev,
-		Manifest:    manifest,
-		Projects:    s.syncProjects(projects),
-		WaitSeconds: int(s.opts.LongPoll / time.Second),
-		Roots:       CredentialRoots(),
+		Revision:       rev,
+		Manifest:       manifest,
+		Projects:       s.syncProjects(projects),
+		WaitSeconds:    int(s.opts.LongPoll / time.Second),
+		Roots:          CredentialRoots(),
+		GuardedDeletes: true,
 	}
 
 	// 长轮询会挂起最多 LongPoll 秒。这期间如果用户在本机改了落点，
@@ -568,7 +569,13 @@ func (s *Syncer) applyBatch(b proto.Batch) ([]proto.AckResult, string) {
 	writer := s.writer
 	s.mu.Unlock()
 	results := make([]proto.AckResult, 0, len(b.Files)+len(b.Deletes))
+	active := make(map[string]bool)
 	for _, f := range b.Files {
+		for _, target := range f.Targets {
+			if full, err := writer.resolver.Resolve(target); err == nil {
+				active[syncLandingSlot(full, f)] = true
+			}
+		}
 		res, err := writer.Apply(f)
 		if err != nil {
 			s.opts.Logf("写入 %s 失败: %v", f.ID, err)
@@ -591,7 +598,17 @@ func (s *Syncer) applyBatch(b proto.Batch) ([]proto.AckResult, string) {
 		})
 	}
 	for _, f := range b.Deletes {
-		if _, err := writer.Remove(f); err != nil {
+		if f.DeleteHash != "" {
+			var retired []proto.Target
+			for _, target := range f.Targets {
+				if full, err := writer.resolver.Resolve(target); err == nil && !active[syncLandingSlot(full, f)] {
+					retired = append(retired, target)
+				}
+			}
+			f.Targets = retired
+		}
+		res, err := writer.Remove(f)
+		if err != nil {
 			s.opts.Logf("删除 %s 失败: %v", f.ID, err)
 			results = append(results, proto.AckResult{
 				ID:    f.ID,
@@ -601,9 +618,20 @@ func (s *Syncer) applyBatch(b proto.Batch) ([]proto.AckResult, string) {
 			continue
 		}
 		// 删除的 Hash 为空：服务端据此把条目从状态里移除。
-		results = append(results, proto.AckResult{ID: f.ID, OK: true})
+		for _, note := range res.Warnings {
+			s.opts.Logf("清理 %s 告警: %s", f.ID, note)
+		}
+		results = append(results, proto.AckResult{ID: f.ID, OK: true, Notes: res.Warnings})
 	}
 	return results, b.Revision
+}
+
+func syncLandingSlot(path string, f proto.File) string {
+	key := ""
+	if f.Format == proto.FormatJSONKey {
+		key = f.Key
+	}
+	return cleanPathKey(path) + "\x00" + key
 }
 
 // markOK 记录一次成功对账。

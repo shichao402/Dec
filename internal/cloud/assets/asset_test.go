@@ -56,6 +56,7 @@ func TestWriteAssetCreatesManifestAndFiles(t *testing.T) {
 	w, _ := newTestWriter(t)
 	out, err := w.WriteAsset(WriteAssetInput{
 		Bundle: "woa",
+		Scope:  ssot.PlaneUser,
 		Files:  skillFiles(),
 		Author: author(),
 	})
@@ -102,6 +103,7 @@ func TestInferManifestAlwaysValid(t *testing.T) {
 	w, _ := newTestWriter(t)
 	out, err := w.WriteAsset(WriteAssetInput{
 		Bundle: "woa",
+		Scope:  ssot.PlaneUser,
 		Files: []AssetFile{
 			{Path: "rules/style.md", Content: []byte("style")},
 			{Path: "demo/SKILL.md", Content: []byte("# demo")},
@@ -152,7 +154,7 @@ func TestInferManifestRejectsNonRuleFiles(t *testing.T) {
 
 func TestWriteAssetReplacesWholeBundle(t *testing.T) {
 	w, _ := newTestWriter(t)
-	if _, err := w.WriteAsset(WriteAssetInput{Bundle: "woa", Files: skillFiles(), Author: author()}); err != nil {
+	if _, err := w.WriteAsset(WriteAssetInput{Bundle: "woa", Scope: ssot.PlaneUser, Files: skillFiles(), Author: author()}); err != nil {
 		t.Fatalf("首次写入: %v", err)
 	}
 	// 第二次只写一个文件，旧的 run.sh 必须消失。
@@ -199,6 +201,7 @@ func TestWriteAssetRejectsMissingSecret(t *testing.T) {
 	w, _ := newTestWriter(t)
 	_, err := w.WriteAsset(WriteAssetInput{
 		Bundle: "woa",
+		Scope:  ssot.PlaneUser,
 		Files: []AssetFile{{
 			Path:    "demo/SKILL.md",
 			Content: []byte("token={{secret:api-token}}\n"),
@@ -217,6 +220,7 @@ func TestWriteAssetAcceptsExistingSecret(t *testing.T) {
 	}
 	if _, err := w.WriteAsset(WriteAssetInput{
 		Bundle: "woa",
+		Scope:  ssot.PlaneUser,
 		Files: []AssetFile{{
 			Path:    "demo/SKILL.md",
 			Content: []byte("token={{secret:api-token}}\n"),
@@ -342,7 +346,7 @@ items: []
 
 func TestWriteAssetBaseRevision(t *testing.T) {
 	w, _ := newTestWriter(t)
-	out, err := w.WriteAsset(WriteAssetInput{Bundle: "woa", Files: skillFiles(), Author: author()})
+	out, err := w.WriteAsset(WriteAssetInput{Bundle: "woa", Scope: ssot.PlaneUser, Files: skillFiles(), Author: author()})
 	if err != nil {
 		t.Fatalf("首次写入: %v", err)
 	}
@@ -439,6 +443,7 @@ func TestDeleteSecretInUse(t *testing.T) {
 	}
 	if _, err := w.WriteAsset(WriteAssetInput{
 		Bundle: "woa",
+		Scope:  ssot.PlaneUser,
 		Files:  []AssetFile{{Path: "demo/SKILL.md", Content: []byte("t={{secret:api-token}}\n")}},
 		Author: author(),
 	}); err != nil {
@@ -538,6 +543,7 @@ func seedTwoItems(t *testing.T, w *Writer) {
 	t.Helper()
 	if _, err := w.WriteAsset(WriteAssetInput{
 		Bundle: "woa",
+		Scope:  ssot.PlaneUser,
 		Files: []AssetFile{
 			{Path: "a.md", Content: []byte("a")},
 			{Path: "b.md", Content: []byte("b")},
@@ -676,7 +682,7 @@ func TestDeleteAssetRejectsPathTraversal(t *testing.T) {
 // TestDeleteAssetSkillRemovesWholeDir 锁定 skill 条目按目录删除。
 func TestDeleteAssetSkillRemovesWholeDir(t *testing.T) {
 	w, _ := newTestWriter(t)
-	if _, err := w.WriteAsset(WriteAssetInput{Bundle: "woa", Files: skillFiles(), Author: author()}); err != nil {
+	if _, err := w.WriteAsset(WriteAssetInput{Bundle: "woa", Scope: ssot.PlaneUser, Files: skillFiles(), Author: author()}); err != nil {
 		t.Fatalf("WriteAsset: %v", err)
 	}
 	if _, err := w.DeleteAsset(DeleteAssetInput{Bundle: "woa", Path: "demo", Author: author()}); err != nil {
@@ -739,7 +745,7 @@ func TestDeleteBundleIsIdempotent(t *testing.T) {
 func TestDeleteBundleLeavesOtherBundles(t *testing.T) {
 	w, _ := newTestWriter(t)
 	seedTwoItems(t, w)
-	if _, err := w.WriteAsset(WriteAssetInput{Bundle: "my-skills", Files: skillFiles(), Author: author()}); err != nil {
+	if _, err := w.WriteAsset(WriteAssetInput{Bundle: "my-skills", Scope: ssot.PlaneUser, Files: skillFiles(), Author: author()}); err != nil {
 		t.Fatalf("WriteAsset: %v", err)
 	}
 

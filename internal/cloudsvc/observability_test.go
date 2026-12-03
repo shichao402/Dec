@@ -28,7 +28,7 @@ func TestAuditOnAssetWrite(t *testing.T) {
 		Source:   proto.SourceAdmin,
 	}
 	if err := req.EncodePayload(&proto.AssetPayload{
-		Bundle:  "core",
+		Bundle: "core", Scope: "user",
 		Items:   []proto.AssetItem{{Path: "demo/SKILL.md", Content: []byte("hello")}},
 		Message: "测试写入",
 	}); err != nil {
@@ -214,8 +214,8 @@ func TestBackupTriggeredOnWrite(t *testing.T) {
 		Source:   proto.SourceAdmin,
 	}
 	if err := req.EncodePayload(&proto.AssetPayload{
-		Bundle: "core",
-		Items:  []proto.AssetItem{{Path: "a.md", Content: []byte("x")}},
+		Bundle: "core", Scope: "user",
+		Items: []proto.AssetItem{{Path: "a.md", Content: []byte("x")}},
 	}); err != nil {
 		t.Fatalf("构造载荷失败: %v", err)
 	}

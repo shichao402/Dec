@@ -150,6 +150,15 @@ func (w *Writer) RollbackAsset(in RollbackInput) (*WriteAssetOutput, error) {
 		if err := mirrorOwnership(current, target.manifest); err != nil {
 			return "", err
 		}
+		// Content rollback must never change subscription scope or resurrect an
+		// old landing generation. Use a reviewed scope migration for that.
+		target.manifest.LandingEpoch = current.LandingEpoch
+		if err := bindScope(current, &target.manifest, "", false); err != nil {
+			return "", err
+		}
+		if err := validateManifest(target.manifest, target.files); err != nil {
+			return "", err
+		}
 		// 回滚同样要做命名冲突检测：目标历史的条目名可能已被别的 bundle 占用。
 		if err := checkEntryConflicts(tx, in.ID, target.manifest); err != nil {
 			return "", err

@@ -110,12 +110,34 @@ func (k AssetKind) Valid() bool {
 type BundleManifest struct {
 	// Name 必须与所在目录名一致。
 	Name string `yaml:"name" json:"name"`
+	// Scope is the only plane on which this bundle can be subscribed.
+	Scope Plane `yaml:"scope,omitempty" json:"scope,omitempty"`
+	// LandingEpoch changes only on a scope migration, to retire the old placements.
+	LandingEpoch string `yaml:"landing_epoch,omitempty" json:"landing_epoch,omitempty"`
 	// Revision 是写入方看到的版本号，服务端用它做乐观并发控制。
 	Revision string `yaml:"revision,omitempty" json:"revision,omitempty"`
 	// Items 是本 bundle 声明的全部托管条目。
 	Items []ManifestItem `yaml:"items" json:"items"`
 	// Mirror is set only by the cloud importer, never by ordinary asset writes.
 	Mirror *proto.SkillMirrorSource `yaml:"mirror,omitempty" json:"mirror,omitempty"`
+}
+
+// DistributionScope infers the plane of legacy single-plane bundles without
+// changing their landing identity. Mixed or empty legacy bundles need a decision.
+func (m BundleManifest) DistributionScope() Plane {
+	if m.Scope.Valid() {
+		return m.Scope
+	}
+	var scope Plane
+	for _, it := range m.Items {
+		for _, p := range it.Planes {
+			if !p.Valid() || (scope != "" && scope != p) {
+				return ""
+			}
+			scope = p
+		}
+	}
+	return scope
 }
 
 // ManifestItem 描述一条托管条目。删除一条资产就是把它从 manifest 里移除。

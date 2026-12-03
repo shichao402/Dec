@@ -2,6 +2,7 @@ package render_test
 
 import (
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -28,7 +29,7 @@ func TestCredentialFilesConvergeWithRealAgent(t *testing.T) {
 			t.Fatalf("PutSecret: %v", err)
 		}
 	}
-	e.writeBundle(t, "creds", []assets.AssetFile{
+	seedLegacyCredentialBundle(t, e.store, []assets.AssetFile{
 		{Path: "ssh/dec_a", Content: []byte("{{secret:ssh-dec-a}}")},
 		{Path: "ssh/dec_a.pub", Content: []byte("ssh-ed25519 AAAA dec\n")},
 		{Path: "ssh/dec.conf", Content: []byte("Host github.com\n  IdentityFile ~/.ssh/dec_a\n")},
@@ -161,5 +162,23 @@ items:
 	}
 	if len(second.Overrides) != 0 {
 		t.Fatalf("第二轮不应有覆盖记录: %+v", second.Overrides)
+	}
+}
+
+// This fixture models installations that combined credential roots before
+// introducing a single distribution scope for each bundle.
+func seedLegacyCredentialBundle(t *testing.T, store *ssot.Store, files []assets.AssetFile, manifest string) {
+	t.Helper()
+	_, err := store.Update(ssot.Author{Name: "test"}, func(tx *ssot.Tx) (string, error) {
+		dir := ssot.AssetDir("creds")
+		for _, f := range files {
+			if err := tx.WriteFile(path.Join(dir, f.Path), f.Content, 0o600); err != nil {
+				return "", err
+			}
+		}
+		return "seed historical credential bundle", tx.WriteFile(path.Join(dir, ssot.FileManifest), []byte(manifest), 0o600)
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

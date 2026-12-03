@@ -295,6 +295,9 @@ type File struct {
 	// （.agent/credential-landing 需求 5）。代理遇到现场已有不同内容时
 	// 先归档再覆盖。只对凭据根生效；追加字段，老代理忽略。
 	Adopt bool `json:"adopt,omitempty"`
+	// DeleteHash is the confirmed previous content, checked on each landing
+	// before removal. Set only for clients that support guarded deletion.
+	DeleteHash string `json:"delete_hash,omitempty"`
 }
 
 // Format 是落盘方式。
@@ -345,7 +348,8 @@ type SyncRequest struct {
 	//
 	// 云端只向上报了对应根的代理渲染这类条目（.agent/credential-landing 需求 4.5）：
 	// 老代理不认识这些根，收到只会逐条写入失败。追加字段，老代理不带即视为空。
-	Roots []string `json:"roots,omitempty"`
+	Roots          []string `json:"roots,omitempty"`
+	GuardedDeletes bool     `json:"guarded_deletes,omitempty"`
 }
 
 // LocalProject 是代理侧的项目登记投影。
@@ -499,6 +503,7 @@ type RecoverResponse struct {
 // 需要按路径删单条时用 delete_asset（DeleteAssetRequest）。
 type AssetPayload struct {
 	Bundle string `json:"bundle"`
+	Scope  string `json:"scope,omitempty"`
 	// Items 是这个 bundle 下的全部文件，不是增量补丁。
 	// 少传一个文件，就等于删掉它。
 	Items []AssetItem `json:"items"`
@@ -603,6 +608,7 @@ type AssetEntry struct {
 // 不该顺手把密钥明文抄到浏览器里，真正要下发的内容由云端在渲染时内联。
 type ReadAssetResponse struct {
 	Bundle   string `json:"bundle"`
+	Scope    string `json:"scope,omitempty"`
 	Revision string `json:"revision"`
 	// Manifest 是 manifest.yaml 的原文。
 	//

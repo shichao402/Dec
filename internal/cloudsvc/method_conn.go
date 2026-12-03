@@ -103,12 +103,7 @@ func (s *Server) mSync(r *http.Request, req *proto.Request, payload any, dev sso
 	s.notify.MarkDevice(dev.ID, time.Now())
 	// 被唤醒后重算一次。可能仍然没有差异（别人触发的变化与本设备无关），
 	// 那就返回空 batch，让代理继续下一次长轮询。
-	again, err := s.render.Sync(dev, proto.SyncRequest{
-		Revision: in.Revision,
-		Manifest: in.Manifest,
-		Projects: in.Projects,
-		Roots:    in.Roots,
-	})
+	again, err := s.render.Sync(dev, *in)
 	if err != nil {
 		return failFromError(req.ID, err)
 	}

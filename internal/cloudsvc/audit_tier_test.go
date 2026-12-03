@@ -43,7 +43,7 @@ func TestAuditFailureDoesNotBreakBusiness(t *testing.T) {
 		Source:   proto.SourceAdmin,
 	}
 	if err := req.EncodePayload(&proto.AssetPayload{
-		Bundle:  "core",
+		Bundle: "core", Scope: "user",
 		Items:   []proto.AssetItem{{Path: "demo/SKILL.md", Content: []byte("hello")}},
 		Message: "审计不可写时仍应成功",
 	}); err != nil {
@@ -80,8 +80,8 @@ func TestAccessAuditIsBoundedEndToEnd(t *testing.T) {
 		Source:   proto.SourceAdmin,
 	}
 	if err := put.EncodePayload(&proto.AssetPayload{
-		Bundle: "core",
-		Items:  []proto.AssetItem{{Path: "demo/SKILL.md", Content: []byte("hello")}},
+		Bundle: "core", Scope: "user",
+		Items: []proto.AssetItem{{Path: "demo/SKILL.md", Content: []byte("hello")}},
 	}); err != nil {
 		t.Fatalf("构造载荷失败: %v", err)
 	}

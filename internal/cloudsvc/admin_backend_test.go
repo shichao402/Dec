@@ -85,7 +85,7 @@ func TestReadAssetReturnsManifest(t *testing.T) {
 	h := newHarness(t, "1.0.0")
 	cert := h.registerDevice("dev-a", "MacBook")
 
-	// 只声明 project 平面：如果被重新推断，会变回默认的 user。
+	// 仅用旧 manifest 的条目声明明确选择 project，应保留为 bundle 平面。
 	manifest := "name: woa\nitems:\n  - kind: rule\n    path: a.md\n    name: a\n    planes: [project]\n"
 	write := &proto.Request{ID: "w1", Protocol: proto.Version, Method: proto.MethodWriteAsset, Source: proto.SourceAdmin}
 	if err := write.EncodePayload(&proto.AssetPayload{
@@ -133,7 +133,7 @@ func TestReadAssetKeepsExecutable(t *testing.T) {
 
 	write := &proto.Request{ID: "w1", Protocol: proto.Version, Method: proto.MethodWriteAsset, Source: proto.SourceAdmin}
 	if err := write.EncodePayload(&proto.AssetPayload{
-		Bundle: "woa",
+		Bundle: "woa", Scope: "user",
 		Items: []proto.AssetItem{
 			{Path: "demo/SKILL.md", Content: []byte("# demo")},
 			{Path: "demo/run.sh", Content: []byte("#!/bin/sh\n"), Executable: true},

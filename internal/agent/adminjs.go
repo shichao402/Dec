@@ -127,7 +127,10 @@ function show(page) {
   if (page === 'assets') loadBundles();
   if (page === 'secrets') loadSecrets();
   if (page === 'history') loadHistory();
-  if (page === 'projects') loadProjects();
+  if (page === 'projects') {
+    loadProjects();
+    loadSubscriptionDevices();
+  }
   if (page === 'tools') loadTools();
   if (page === 'settings') loadSettings();
   // 残留提示只在打开概览时扫一次，不随 10 秒轮询（legacy-cleanup 需求 3.4）。
@@ -392,6 +395,48 @@ function revoke(id, name) {
 
 // ---------- 资产 ----------
 
+function bundleScopeLabel(scope) {
+  return scope === 'project' ? '项目平面' : scope === 'user' ? '用户平面' : '存量 · 未明确平面';
+}
+
+function bundleScopeSelect(id, current) {
+  let html = '<label for="' + id + '">分发平面</label><select id="' + id + '">';
+  if (!current) html += '<option value="">请选择</option>';
+  if (current !== 'project') html += '<option value="project">项目平面（按项目订阅）</option>';
+  if (current !== 'user') html += '<option value="user">用户平面（按设备全局订阅）</option>';
+  return html + '</select>';
+}
+
+function openBundleScope(bundle, current) {
+  confirmDo('变更分发平面', '项目与用户平面互斥。先预览受影响的订阅，再决定是否迁移。', async () => {
+    const scope = $('cfBundleScope').value;
+    if (!scope) throw new Error('请选择目标平面');
+    const preview = await api('bundle_scope', { bundle, scope });
+    setTimeout(() => confirmBundleScope(preview), 0);
+  }, { okText: '预览影响', extraHTML: bundleScopeSelect('cfBundleScope', current) });
+}
+
+function confirmBundleScope(p) {
+  const nameOf = (t) => [t.name || t.id, t.device, t.path].filter(Boolean).join(' · ');
+  const removed = (p.remove || []).map((t) => '<li>' + esc(nameOf(t)) + '</li>').join('');
+  const targets = p.targets || [];
+  let extra = removed ? '<label>将被退订的旧位置</label><ul>' + removed + '</ul>' : '<p class="sub">没有旧平面订阅需要移除。</p>';
+  extra += '<label>新平面的订阅目标（未勾选的不订阅，可稍后再选）</label>';
+  for (const [i, t] of targets.entries()) {
+    extra += '<div class="row"><label for="cfScopeTarget-' + i + '">' + esc(nameOf(t)) +
+      (t.subscribed ? '（已有订阅记录）' : '') + '</label>' +
+      '<input type="checkbox" id="cfScopeTarget-' + i + '" style="width:auto"></div>';
+  }
+  if (!targets.length) extra += '<p class="sub">没有可订阅的目标。</p>';
+  confirmDo('确认变更分发平面', p.bundle + '：' + bundleScopeLabel(p.current) + ' → ' + bundleScopeLabel(p.scope) +
+    '。其他订阅和本机授权不变；设备在下次同步时清理未改动的旧托管副本。', async () => {
+    const selected = targets.filter((_, i) => $('cfScopeTarget-' + i).checked).map((t) => t.id);
+    await api('bundle_scope', { bundle: p.bundle, scope: p.scope, base_revision: p.base_revision, targets: selected });
+    await loadBundles();
+    await openBundle(p.bundle);
+  }, { okText: '确认切换', danger: true, extraHTML: extra });
+}
+
 async function loadBundles() {
   try {
     const d = await api('list_assets');
@@ -400,10 +445,10 @@ async function loadBundles() {
       $('bundles').innerHTML = empty('还没有任何 bundle。');
       return;
     }
-    let html = '<table><thead><tr><th>Bundle</th><th>条目数</th><th>类型</th><th></th></tr></thead><tbody>';
+    let html = '<table><thead><tr><th>Bundle</th><th>条目数</th><th>类型</th><th>分发平面</th><th></th></tr></thead><tbody>';
     for (const b of list) {
       html += '<tr><td class="mono">' + esc(b.name) + '</td><td>' + esc(b.items || 0) +
-        '</td><td>' + esc((b.kinds || []).join('、')) + '</td><td>' +
+        '</td><td>' + esc((b.kinds || []).join('、')) + '</td><td>' + esc(bundleScopeLabel(b.scope)) + '</td><td>' +
         '<button class="act" onclick="openBundle(&quot;' + esc(b.name) + '&quot;)">浏览</button>' +
         (b.mirror ? ' <span class="tag">第三方 · 只读</span> <button class="act" data-mirror="' + esc(b.name) + '">检查更新</button>' : '') +
         '</td></tr>';
@@ -415,6 +460,7 @@ async function loadBundles() {
         const b = list.find((entry) => entry.name === button.dataset.mirror);
         if (!b || !b.mirror) return;
         $('mirrorBundle').value = b.name;
+        $('mirrorScope').value = b.scope || '';
         $('mirrorRepo').value = b.mirror.repository;
         $('mirrorDir').value = b.mirror.directory;
         $('mirrorSkills').value = b.mirror.skills.join(', ');
@@ -444,6 +490,7 @@ async function previewSkillMirror(event) {
   try {
     const p = await api('skill_mirror', {
       bundle: $('mirrorBundle').value.trim(),
+      scope: $('mirrorScope').value,
       source: {
         repository: $('mirrorRepo').value.trim(),
         directory: $('mirrorDir').value.trim(),
@@ -453,7 +500,7 @@ async function previewSkillMirror(event) {
     });
     display.textContent = '';
     display.appendChild(mirrorElement('p', p.bundle + ' · ' + p.source.repository + ' @ ' + p.source.commit));
-    display.appendChild(mirrorElement('p', '选择：' + p.source.skills.join('、') + ' · 仅项目平面'));
+    display.appendChild(mirrorElement('p', '选择：' + p.source.skills.join('、') + ' · ' + bundleScopeLabel(p.scope)));
     if (p.current) display.appendChild(mirrorElement('p', '当前提交：' + p.current.commit));
     if (!p.changes.length) display.appendChild(mirrorElement('p', '文件内容无变化。'));
     for (const change of p.changes) {
@@ -475,9 +522,9 @@ async function previewSkillMirror(event) {
     publish.style.marginTop = '12px';
     publish.addEventListener('click', () => {
       confirmDo('发布第三方 Skill 镜像', p.bundle + ' 将锁定到 ' + p.source.commit +
-        '。只同步到订阅它的项目，不安装 MCP，也不运行上游脚本。', async () => {
-        await api('skill_mirror', { bundle: p.bundle, source: p.source, digest: p.digest, base_revision: p.base_revision });
-        display.textContent = '已发布 ' + p.bundle + '，可在项目订阅中选择。';
+        '。' + bundleScopeLabel(p.scope) + '，仅同步给订阅目标，不安装 MCP，也不运行上游脚本。', async () => {
+        await api('skill_mirror', { bundle: p.bundle, scope: p.scope, source: p.source, digest: p.digest, base_revision: p.base_revision });
+        display.textContent = '已发布 ' + p.bundle + '，可在' + bundleScopeLabel(p.scope) + '的订阅中选择。';
         await loadBundles();
         await openBundle(p.bundle);
       }, { okText: '确认发布' });
@@ -499,8 +546,10 @@ function openNewBundle() {
     async () => {
       const name = ($('cfName').value || '').trim();
       if (!name) throw new Error('名称不能为空');
+      const scope = $('cfNewScope').value;
+      if (!scope) throw new Error('请选择分发平面');
       await api('write_asset', {
-        bundle: name,
+        bundle: name, scope,
         items: [],
         manifest: encode('name: ' + name + '\nitems: []\n'),
         message: '新建 bundle ' + name
@@ -510,7 +559,7 @@ function openNewBundle() {
     }, {
       okText: '创建',
       extraHTML: '<label for="cfName">bundle 名</label>' +
-        '<input id="cfName" placeholder="例如 woa">'
+        '<input id="cfName" placeholder="例如 woa">' + bundleScopeSelect('cfNewScope', '')
     });
 }
 
@@ -536,7 +585,9 @@ async function openBundle(name) {
     if (a.mirror) {
       html = row('第三方来源（只读）', a.mirror.repository + ' @ ' + a.mirror.commit, 'mono') + html;
     }
-    $('assetDetail').innerHTML = html;
+    $('assetDetail').innerHTML = row('分发平面', bundleScopeLabel(a.scope)) + html +
+      '<div class="toolbar"><button class="act" id="changeBundleScope">变更分发平面</button></div>';
+    $('changeBundleScope').onclick = () => openBundleScope(name, a.scope);
     $('assetContent').readOnly = !!a.mirror;
     $('assetEditor').querySelectorAll('.mirror-hide').forEach((el) => { el.hidden = !!a.mirror; });
 
@@ -897,61 +948,97 @@ function rollback(commit, message) {
 
 // ---------- 项目 ----------
 
+async function readProjectJSON(path) {
+  const r = await fetch(path, { cache: 'no-store', headers: { 'Accept': 'application/json' } });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+
+let projectLoad = 0;
+
 async function loadProjects() {
-  // 本机登记：决定项目平面资产的落点，只能在本机改。
-  try {
-    const r = await fetch('/api/projects', { headers: { 'Accept': 'application/json' } });
-    const d = await r.json();
-    const list = d.projects || [];
-    if (!list.length) {
-      $('localProjects').innerHTML = empty('还没有登记项目。');
-    } else {
-      let html = '<table><thead><tr><th>ID</th><th>路径</th><th></th></tr></thead><tbody>';
-      for (const p of list) {
-        html += '<tr><td class="mono">' + esc(p.ID) + '</td><td class="mono">' + esc(p.Path) +
-          (p.AllowExternalDocuments ? ' <span class="tag">外部目录 · Skill / Rule</span>' :
-            p.AllowExternalSkills ? ' <span class="tag">外部目录 · 仅 Skill</span>' : '') +
-          '</td><td><button class="danger" onclick="removeLocalProject(&quot;' + esc(p.ID) +
-          '&quot;)">移除</button></td></tr>';
-      }
-      html += '</tbody></table>';
-      $('localProjects').innerHTML = html;
-    }
-    window.localProjects = list;
-  } catch (e) {
-    $('localProjects').innerHTML = err('读取本机项目失败：' + e.message);
+  const load = ++projectLoad;
+  const [l, c, s] = await Promise.allSettled([
+    readProjectJSON('/api/projects'), api('projects'), readProjectJSON('/api/status')
+  ]);
+  if (load !== projectLoad) return;
+  const errors = [[l, '本机授权'], [c, '云端项目'], [s, '本机设备身份']].map(([r, label]) =>
+    r.status === 'rejected' ? err('读取' + label + '失败：' + r.reason.message) : '').join('');
+  renderProjectCards(l.status === 'fulfilled' ? l.value.projects || [] : null,
+    c.status === 'fulfilled' ? c.value.projects || [] : null,
+    s.status === 'fulfilled' ? s.value.device_id || '' : '', errors);
+}
+
+// 两端已经清理过路径，只在显示时统一 Windows 盘符路径的斜杠和大小写。
+// 这不是授权校验，写入范围仍由本机代理决定。
+function projectPathKey(path) {
+  return /^[a-z]:[\\/]/i.test(path) ? path.replace(/\\/g, '/').toLowerCase() : path;
+}
+
+function renderProjectCards(local, cloud, deviceID, errors) {
+  const remaining = new Map((local || []).map((p) => [p.ID, p]));
+  const cards = [];
+  for (const p of cloud || []) {
+    if (!deviceID || p.device_id !== deviceID) continue;
+    cards.push([p, remaining.get(p.id)]);
+    remaining.delete(p.id);
+  }
+  for (const p of remaining.values()) cards.push([null, p]);
+  for (const p of cloud || []) {
+    if (!deviceID || p.device_id !== deviceID) cards.push([p, null]);
   }
 
-  // 云端登记与订阅：决定哪个项目订阅哪些 bundle。
-  try {
-    const d = await api('projects');
-    const list = d.projects || [];
-    if (!list.length) {
-      $('cloudProjects').innerHTML = empty('还没有云端项目登记。');
+  const actions = [];
+  const button = (label, cls, act) => '<button type="button" class="' + cls +
+    '" data-project-action="' + (actions.push(act) - 1) + '">' + label + '</button>';
+  let html = errors;
+  for (const [p, m] of cards) {
+    const samePath = m && (!p || projectPathKey(m.Path) === projectPathKey(p.path));
+    let status, tone = '', hint = '', buttons = [];
+    if (p && !deviceID) {
+      status = '本机设备身份未确认';
+    } else if (p && p.device_id !== deviceID) {
+      status = '到目标设备查看或授权';
+    } else if (local === null) {
+      status = '无法读取本机授权';
+    } else if (!m) {
+      status = '待本机授权';
+      tone = 'warn';
+      hint = '授权前不会向此目录同步项目资产。';
+      buttons.push(button('授权本机目录', 'pri', () => addLocalProject({ id: p.id, path: p.path })));
+    } else if (!samePath) {
+      status = '本机授权路径不一致';
+      tone = 'warn';
+      hint = '原授权不能用于云端新路径。请核对两个目录，撤销旧授权后再确认新路径。';
     } else {
-      let html = '<table><thead><tr><th>项目</th><th>设备</th><th>路径</th><th>订阅</th><th></th></tr></thead><tbody>';
-      for (const p of list) {
-        html += '<tr><td>' + esc(p.name) + '<br><span class="mono muted">' + esc(p.id) + '</span></td><td>' + esc(p.device_name || p.device_id) +
-          '</td><td class="mono">' + esc(p.path) + '</td><td class="mono">' +
-          esc((p.bundles || []).join('、') || '—') + '</td><td>' +
-          '<button class="act" data-project="' + esc(p.id) + '">调整订阅</button> ' +
-          '<button class="danger" onclick="removeCloudProject(&quot;' + esc(p.id) + '&quot;,&quot;' +
-          esc(p.name) + '&quot;)">删除</button></td></tr>';
-      }
-      html += '</tbody></table>';
-      $('cloudProjects').innerHTML = html;
-      $('cloudProjects').querySelectorAll('[data-project]').forEach((button) => {
-        button.addEventListener('click', () => {
-          const p = list.find((entry) => entry.id === button.dataset.project);
-          if (p) editProjectSubscriptions(p);
-        });
-      });
+      status = m.AllowExternalDocuments ? '已授权 · Skill / Rule' :
+        m.AllowExternalSkills ? '已授权 · 仅 Skill' : '本机已授权';
+      tone = 'ok';
     }
-  } catch (e) {
-    $('cloudProjects').innerHTML = err('读取云端项目失败：' + e.message);
-  }
+    if (p) buttons.push(button('调整订阅', 'act', () => editProjectSubscriptions(p)));
+    if (m) buttons.push(button('撤销本机授权', 'danger', () => removeLocalProject(m)));
+    if (p) buttons.push(button('删除云端项目', 'danger', () => removeCloudProject(p.id, p.name || p.id)));
 
-  await loadSubscriptionDevices();
+    const id = p ? p.id : m.ID;
+    const path = samePath ? m.Path : p.path;
+    const device = !p || p.device_id === deviceID ? '本机' + (p && p.device_name ? ' · ' + p.device_name : '') :
+      (p.device_name || p.device_id);
+    const bundles = p ? (p.bundles || []).join('、') || '未订阅' :
+      (cloud === null ? '暂不可读' : deviceID ? '无云端项目登记' : '无法核对所属设备');
+    html += '<article class="card project-card"><div class="project-head">' +
+      '<h3 class="project-title">' + esc(p && p.name || id) + '</h3>' +
+      '<span class="tag ' + tone + '">' + esc(status) + '</span></div>' +
+      '<div class="mono project-meta">' + esc(device) + ' · ' + esc(id) + '</div>' +
+      '<div class="project-details">' + row('项目目录', path) +
+      (m && !samePath ? row('已授权的本机目录', m.Path) : '') + row('云端订阅', bundles) + '</div>' +
+      (hint ? '<p class="sub project-hint">' + esc(hint) + '</p>' : '') +
+      '<div class="toolbar">' + buttons.join('') + '</div></article>';
+  }
+  const box = $('projectCards');
+  box.innerHTML = html || empty('还没有项目。');
+  box.querySelectorAll('[data-project-action]').forEach((b) => {
+    b.addEventListener('click', actions[Number(b.dataset.projectAction)]);
+  });
 }
 
 // loadSubscriptionDevices 填设备下拉，并显示选中设备的订阅。
@@ -991,7 +1078,10 @@ async function loadSubscriptions() {
       return;
     }
     const has = new Set(dev.user_bundles || []);
-    const all = (ab.bundles || []).filter((b) => !b.mirror);
+    const all = (ab.bundles || []).filter((b) => b.scope === 'user' || has.has(b.name));
+    for (const name of has) {
+      if (!all.some((b) => b.name === name)) all.push({ name });
+    }
     if (!all.length) {
       $('subscriptions').innerHTML = empty('还没有 bundle 可以订阅。');
       return;
@@ -1035,107 +1125,132 @@ function editSubscriptions() {
 }
 
 function editProjectSubscriptions(p) {
-  confirmDo('调整项目订阅', '只影响 ' + p.name + ' 的项目落点。第三方 Skill 镜像只支持在这里订阅。', async () => {
-    const bundles = $('cfProjectBundles').value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+  confirmDo('调整项目订阅', '只影响 ' + p.name + ' 的项目落点。这里只能新增项目平面订阅。', async () => {
+    const bundles = readProjectBundleChoices();
     await api('put_project', { id: p.id, device_id: p.device_id, name: p.name, path: p.path, bundles: bundles });
     await loadProjects();
   }, {
     okText: '保存',
-    extraHTML: '<label for="cfProjectBundles">项目订阅的 bundle（逗号分隔）</label>' +
-      '<input id="cfProjectBundles" placeholder="例如 obsidian-skills">'
+    extraHTML: '<label>项目订阅</label><div id="cfProjectBundles"></div>'
   });
-  $('cfProjectBundles').value = (p.bundles || []).join(', ');
+  fillProjectBundleChoices($('cfProjectBundles'), p.bundles || []);
 }
 
-function addLocalProject(proposal) {
-  confirmDo('登记项目', '核对这台机器上项目的实际绝对路径。如果目录在主目录外，必须手动选择要授权的范围。', async () => {
-    const id = ($('cfID').value || '').trim();
-    const path = ($('cfPath').value || '').trim();
-    if (!id || !path) throw new Error('ID 与路径都必须填');
+async function fillProjectBundleChoices(el, current) {
+  el.textContent = '正在读取项目平面 bundle…';
+  try {
+    const assets = await api('list_assets');
+    if (!el.isConnected) return;
+    const all = (assets.bundles || []).filter((b) => b.scope === 'project').map((b) => b.name);
+    const choices = [...new Set([...all, ...current])];
+    el.innerHTML = choices.map((name, i) => '<div class="row"><label for="cfProjectBundle-' + i + '">' + esc(name) +
+      '</label><input id="cfProjectBundle-' + i + '" type="checkbox" name="project-bundle" value="' + esc(name) + '"' +
+      (current.includes(name) ? ' checked' : '') + ' style="width:auto"></div>').join('') || empty('暂无项目平面 bundle。');
+    el.dataset.ready = '1';
+  } catch (e) {
+    if (el.isConnected) el.innerHTML = err('读取 bundle 失败：' + e.message);
+  }
+}
+
+function readProjectBundleChoices() {
+  const el = $('cfProjectBundles');
+  if (el.dataset.ready !== '1') throw new Error('项目 bundle 列表尚未读取成功');
+  return Array.from(el.querySelectorAll('input:checked'), (input) => input.value);
+}
+
+function addLocalProject(registration) {
+  const id = registration.id;
+  const path = registration.path;
+  confirmDo('授权本机目录', '请核对项目 ID 与这台机器上的实际目录。' +
+    '如果目录在主目录外，必须手动选择允许同步的文档范围。云端订阅不会改变。', async () => {
     const scope = $('cfExternalScope').value;
-    const r = await fetch('/api/projects', { cache: 'no-store' });
-    if (!r.ok) throw new Error('读取本机登记失败：HTTP ' + r.status);
-    const current = (await r.json()).projects || [];
-    const list = current.concat([{ ID: id, Path: path,
-      AllowExternalSkills: scope === 'skills', AllowExternalDocuments: scope === 'documents' }]);
-    await postJSON('/api/projects', list);
-    if (proposal) {
+    const current = (await readProjectJSON('/api/projects')).projects || [];
+    if (current.some((p) => p.ID === id)) {
+      throw new Error('该项目已在本机登记。不会覆盖现有授权，请关闭弹窗并核对项目卡片。');
+    }
+    await postJSON('/api/projects', current.concat([{ ID: id, Path: path,
+      AllowExternalSkills: scope === 'skills', AllowExternalDocuments: scope === 'documents' }]));
+    const link = new URLSearchParams(location.hash.slice(1));
+    if (link.get('project_id') === id && projectPathKey(link.get('project_path') || '') === projectPathKey(path)) {
       $('reviewLocalProject').hidden = true;
       history.replaceState(null, '', location.pathname + location.search);
     }
     await loadProjects();
   }, {
-    okText: '登记',
-    extraHTML: '<label for="cfID">项目 ID</label><input id="cfID" placeholder="例如 prj-…">' +
-      '<label for="cfPath">本机绝对路径</label><input id="cfPath" placeholder="/Users/me/workspace/dec">' +
+    okText: '确认授权',
+    extraHTML: '<label for="cfID">项目 ID</label><input id="cfID" readonly>' +
+      '<label for="cfPath">本机绝对路径</label><input id="cfPath" readonly>' +
       '<label for="cfExternalScope">主目录外的授权范围</label><select id="cfExternalScope">' +
-      '<option value="">不授权</option><option value="skills">仅 Skill 文档</option>' +
+      '<option value="">不授权主目录外的路径</option><option value="skills">仅 Skill 文档</option>' +
       '<option value="documents">Skill 和 Rule 文档</option></select>'
   });
-  if (proposal) {
-    $('cfID').value = proposal.id;
-    $('cfPath').value = proposal.path;
-  }
+  $('cfID').value = id;
+  $('cfPath').value = path;
 }
 
-// addCloudProject 在云端登记一个项目，并指定它订阅哪些 bundle。
+// addCloudProject 只保存云端配置。本机授权由目标设备上的项目卡片单独发起。
 function addCloudProject() {
-  confirmDo('登记云端项目', '项目登记告诉云端“这台机器的这个目录要接收哪些 bundle”。' +
-    '路径必须与这台机器上的本机项目登记一致。', async () => {
+  confirmDo('新增项目', '这一步只保存云端项目和订阅，不会授权任何目录。保存后，' +
+    '请在项目所在设备的卡片上点「授权本机目录」。', async () => {
     const name = ($('cfName').value || '').trim();
     const path = ($('cfPath').value || '').trim();
-    const bundles = ($('cfBundles').value || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const bundles = readProjectBundleChoices();
     if (!name || !path) throw new Error('名称与路径都必须填');
     const deviceID = $('cfDevice').value;
-    if (!deviceID) throw new Error('没有可用设备');
+    if (!deviceID) throw new Error('请选择所属设备');
     await api('put_project', {
       device_id: deviceID, name: name, path: path, bundles: bundles
     });
     await loadProjects();
   }, {
-    okText: '登记',
+    okText: '保存云端配置',
     extraHTML: '<label for="cfName">项目名</label><input id="cfName" placeholder="例如 dec">' +
-      '<label for="cfPath">本机绝对路径</label><input id="cfPath" placeholder="/Users/me/workspace/dec">' +
-      '<label for="cfBundles">订阅的 bundle（逗号分隔）</label>' +
-      '<input id="cfBundles" placeholder="woa, tools">' +
+      '<label for="cfPath">目标设备上的绝对路径</label><input id="cfPath" placeholder="例如 D:/workspace/Dec">' +
+      '<label>项目订阅</label><div id="cfProjectBundles"></div>' +
       '<label for="cfDevice">所属设备</label>' +
-      '<select id="cfDevice"></select>'
+      '<select id="cfDevice"><option value="">正在读取设备…</option></select>'
   });
-  // 下拉要在对话框插进 DOM 之后才填得进去。
-  fillDeviceSelect('cfDevice');
+  fillProjectDeviceSelect($('cfDevice'));
+  fillProjectBundleChoices($('cfProjectBundles'), []);
 }
 
-// fillDeviceSelect 用设备列表填一个下拉。
-function fillDeviceSelect(id) {
-  const sel = $(id);
-  if (!sel) return;
-  api('devices').then((d) => {
-    sel.innerHTML = '';
-    for (const x of (d.devices || [])) {
-      if (x.revoked) continue;
+async function fillProjectDeviceSelect(sel) {
+  try {
+    const [d, s] = await Promise.all([api('devices'), readProjectJSON('/api/status').catch(() => ({}))]);
+    const devices = (d.devices || []).filter((x) => !x.revoked);
+    sel.options[0].textContent = devices.length ? '请选择设备' : '没有可用设备';
+    for (const x of devices) {
       const o = document.createElement('option');
       o.value = x.id;
-      o.textContent = (x.name || '（未命名）') + ' · ' + x.id;
+      o.textContent = (x.name || '（未命名）') + ' · ' + x.id + (x.id === s.device_id ? '（本机）' : '');
       sel.appendChild(o);
     }
-  }).catch(() => {});
+    if (devices.some((x) => x.id === s.device_id)) sel.value = s.device_id;
+  } catch (e) {
+    sel.options[0].textContent = '读取设备失败：' + e.message;
+  }
 }
 
-function removeLocalProject(id) {
-  confirmDo('移除项目登记', '撤销后 Dec 不再访问这个目录，已落地文件保留。如需清理托管文件，请先取消订阅并等待同步完成。',
-    async () => {
-      const list = (window.localProjects || []).filter((p) => p.ID !== id);
-      await postJSON('/api/projects', list);
-      await loadProjects();
-    }, { danger: true, okText: '移除' });
+function removeLocalProject(p) {
+  confirmDo('撤销本机授权', '撤销「' + p.Path + '」的本机授权后，云端订阅不变，已落地文件保留。' +
+    '如需清理托管文件，请先取消订阅并等待同步完成。', async () => {
+    const current = (await readProjectJSON('/api/projects')).projects || [];
+    const match = current.find((x) => x.ID === p.ID);
+    if (!match || match.Path !== p.Path || match.AllowExternalSkills !== p.AllowExternalSkills ||
+        match.AllowExternalDocuments !== p.AllowExternalDocuments) {
+      throw new Error('本机授权已变化，请关闭弹窗并重新查看项目卡片。');
+    }
+    await postJSON('/api/projects', current.filter((x) => x.ID !== p.ID));
+    await loadProjects();
+  }, { danger: true, okText: '撤销授权' });
 }
 
 function removeCloudProject(id, name) {
-  confirmDo('删除项目登记', '删除云端对「' + name + '」的登记。若本机授权仍有效，已托管的项目文档将随同步清理。',
-    async () => {
-      await api('delete_project', { id: id });
-      await loadProjects();
-    }, { danger: true, okText: '删除' });
+  confirmDo('删除云端项目', '删除云端项目「' + name + '」及其订阅，不会撤销本机授权。' +
+    '若本机授权仍有效，已托管的项目文档将随同步清理。', async () => {
+    await api('delete_project', { id: id });
+    await loadProjects();
+  }, { danger: true, okText: '删除' });
 }
 
 async function postJSON(path, body) {

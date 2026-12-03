@@ -17,7 +17,7 @@ items:
   - kind: skill
     path: skills/demo
     name: demo
-    planes: [user, project]
+    planes: [project]
   - kind: rule
     path: rules/style.mdc
     name: style

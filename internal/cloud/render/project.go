@@ -3,6 +3,7 @@ package render
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -100,6 +101,9 @@ func (p *ProjectStore) Put(in proto.PutProjectRequest, author ssot.Author) (ssot
 					return "", fmt.Errorf("%w: %s 上已登记过 %s", ErrProjectExists, in.DeviceID, path)
 				}
 			}
+			if err := validateSubscriptions(tx, bundles, nil, ssot.PlaneProject); err != nil {
+				return "", err
+			}
 			saved = ssot.Project{
 				ID:           newProjectID(in.DeviceID, path),
 				DeviceID:     in.DeviceID,
@@ -134,6 +138,9 @@ func (p *ProjectStore) Put(in proto.PutProjectRequest, author ssot.Author) (ssot
 			if pr.DeviceID == in.DeviceID && sameProjectPath(pr.Path, path) {
 				return "", fmt.Errorf("%w: %s 上已登记过 %s", ErrProjectExists, in.DeviceID, path)
 			}
+		}
+		if err := validateSubscriptions(tx, bundles, cur.Bundles, ssot.PlaneProject); err != nil {
+			return "", err
 		}
 		cur.Name = in.Name
 		cur.Path = path
@@ -204,14 +211,8 @@ func (p *ProjectStore) SetSubscriptions(deviceID string, bundles []string, autho
 		if idx < 0 {
 			return "", fmt.Errorf("%w: 设备 %s", ssot.ErrNotFound, deviceID)
 		}
-		for _, bundle := range clean {
-			m, err := ssot.ReadYAML[ssot.BundleManifest](tx.Store(), ssot.AssetDir(bundle)+"/"+ssot.FileManifest)
-			if err != nil && !errors.Is(err, ssot.ErrNotFound) {
-				return "", err
-			}
-			if m.Mirror != nil {
-				return "", fmt.Errorf("%w: 第三方 Skill 镜像 %q 只能按项目订阅", ErrBadProject, bundle)
-			}
+		if err := validateSubscriptions(tx, clean, table.Devices[idx].UserBundles, ssot.PlaneUser); err != nil {
+			return "", err
 		}
 		table.Devices[idx].UserBundles = clean
 		saved = table.Devices[idx]
@@ -221,6 +222,31 @@ func (p *ProjectStore) SetSubscriptions(deviceID string, bundles []string, autho
 		return ssot.Device{}, err
 	}
 	return saved, nil
+}
+
+// Existing legacy references may be saved unchanged while users review them.
+// New subscriptions may only target a plane supported by the bundle.
+func validateSubscriptions(tx *ssot.Tx, bundles, old []string, plane ssot.Plane) error {
+	for _, bundle := range bundles {
+		if slices.Contains(old, bundle) {
+			continue
+		}
+		m, err := ssot.ReadYAML[ssot.BundleManifest](tx.Store(), ssot.AssetDir(bundle)+"/"+ssot.FileManifest)
+		if errors.Is(err, ssot.ErrNotFound) {
+			continue // preserve the existing pre-subscription contract
+		}
+		if err != nil {
+			return err
+		}
+		scope := m.DistributionScope()
+		if !scope.Valid() {
+			return fmt.Errorf("%w: bundle %q 尚未明确分发平面，请先在资产管理面确认", ErrBadProject, bundle)
+		}
+		if scope != plane {
+			return fmt.Errorf("%w: bundle %q 只能在 %s 平面订阅", ErrBadProject, bundle, scope)
+		}
+	}
+	return nil
 }
 
 // EnsureProjectOwner 校验项目是否属于某台设备。

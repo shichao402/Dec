@@ -189,6 +189,8 @@ func (s *Server) run(r *http.Request, req *proto.Request, payload any, dev ssot.
 		return s.mListAssets(req, dev)
 	case proto.MethodReadAsset:
 		return s.mReadAsset(req, payload, dev)
+	case proto.MethodBundleScope:
+		return s.mBundleScope(req, payload.(*proto.BundleScopeRequest), dev)
 	case proto.MethodSkillMirror:
 		return s.mSkillMirror(r, req, payload.(*proto.SkillMirrorRequest), dev)
 

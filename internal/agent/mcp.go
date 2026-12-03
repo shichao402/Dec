@@ -84,7 +84,7 @@ const instructions = `Dec 是用户的个人资产与密钥仓库。你通过这
 - dec_write_asset 是整体替换语义，只用于新建 bundle、增删文件或改 manifest 这类结构性改动：一个 bundle 提交后，它的内容就等于你这次给出的条目集合，少给的条目会被删除。
 - 每次写入都会立即推送到该用户所有在线设备，并进入 git 审计与历史。写完不能悄悄撤回，只能再写一次。
 - 删除单个条目请用 dec_delete_asset_item，它只按路径删一条，不会波及其他条目。
-- 带 mirror 的 bundle 是第三方 Skill 只读镜像。你可以读取来源与提交，用 dec_put_project 更新目标项目订阅并保留已有 bundle，不能改镜像或将它作为用户平面 Skill 安装。来源更新由管理面预览并确认。
+- 带 mirror 的 bundle 是第三方 Skill 只读镜像。你可以读取来源与提交，根据 bundle 已声明的 scope 更新项目或本机用户平面订阅并保留其他 bundle；不能改镜像。来源更新和分发平面变更由管理面预览并确认。
 - 本地工具清单只是第一道限制，服务端会再判定一次权限。被拒绝时错误信息里会写明原因。`
 
 // registerTools 注册最小工具集（需求 1.4）。
@@ -321,6 +321,7 @@ func toolReadAsset() toolSpec {
 				"与 dec_write_asset 的入参格式一致，可以原样回传。只读，无副作用。",
 			InputSchema: objectSchema(map[string]any{
 				"bundle": strProp("bundle 名称，例如 my-skills"),
+				"scope":  strProp("新建时指定唯一的分发平面：user 或 project；也可在 manifest 中声明"),
 			}, "bundle"),
 		},
 		build: func(args json.RawMessage) (json.RawMessage, error) {
@@ -349,6 +350,7 @@ func textReadAsset(out json.RawMessage) (json.RawMessage, error) {
 	}
 	resp := struct {
 		Bundle   string                   `json:"bundle"`
+		Scope    string                   `json:"scope,omitempty"`
 		Revision string                   `json:"revision"`
 		Manifest string                   `json:"manifest,omitempty"`
 		Items    []proto.AssetEntry       `json:"items"`
@@ -356,6 +358,7 @@ func textReadAsset(out json.RawMessage) (json.RawMessage, error) {
 		Mirror   *proto.SkillMirrorSource `json:"mirror,omitempty"`
 	}{
 		Bundle:   in.Bundle,
+		Scope:    in.Scope,
 		Revision: in.Revision,
 		Manifest: string(in.Manifest),
 		Items:    in.Items,
@@ -412,7 +415,7 @@ func toolWriteAsset() toolSpec {
 				"同时进入审计与历史，写入后不能悄悄撤回。语义是整体替换——items 里没出现的旧条目会被删除，" +
 				"只改已有文件的内容时不要用它，改用 dec_edit_asset_file。" +
 				"用它时要么先 dec_read_asset 拿全量再改，要么明确知道自己在缩减这个 bundle。" +
-				"manifest 建议原样回传 dec_read_asset 拿到的那份，否则服务端会按文件树重新推断 plane 与 host 声明。" +
+				"manifest 建议原样回传 dec_read_asset 拿到的那份，否则服务端会按文件树重新推断条目与宿主。新建必须声明 scope，已有 bundle 的平面只能在管理面变更。" +
 				"只想删某一条时改用 dec_delete_asset_item，它不会波及其他条目。",
 			InputSchema: objectSchema(map[string]any{
 				"bundle": strProp("bundle 名称，例如 my-skills"),
@@ -423,7 +426,7 @@ func toolWriteAsset() toolSpec {
 						"executable": boolProp("是否保留可执行位，默认 false"),
 						"base64":     boolProp("content 是否为 base64 编码，默认 false"),
 					}, "path", "content"),
-				"manifest": strProp("manifest.yaml 原文。留空时服务端按 items 推断，会丢掉原有的 plane/host 声明；" +
+				"manifest": strProp("manifest.yaml 原文。留空时服务端按 items 推断条目，会丢掉原有的宿主声明；" +
 					"推断只识别带 SKILL.md 的目录和 .md/.mdc 规则，env、mcp、file 条目必须显式给出"),
 				"base_revision": strProp("期望的当前 revision，用于乐观并发控制：与服务端不一致时写入被拒绝并返回最新 revision。" +
 					"留空表示允许覆盖，可能覆盖别人刚做的改动"),
@@ -581,7 +584,7 @@ func toolPutProject() toolSpec {
 				"device_id": strProp("项目所属设备 ID，可从 dec_list_projects 或 dec_status 得到"),
 				"name":      strProp("项目名称，小写 kebab-case"),
 				"path":      strProp("项目在本机的绝对路径"),
-				"bundles":   arrProp("这个项目消费的 bundle 名称列表，整体替换", map[string]any{"type": "string"}),
+				"bundles":   arrProp("这个项目消费的项目平面 bundle 名称列表，整体替换", map[string]any{"type": "string"}),
 			}, "device_id", "name", "path"),
 		},
 		build: func(args json.RawMessage) (json.RawMessage, error) {
@@ -626,7 +629,7 @@ func toolSetSubscriptions() toolSpec {
 		tool: &mcp.Tool{
 			Name: "dec_set_subscriptions",
 			Description: "整体替换某台设备的用户平面订阅。副作用：立即提交并推送给该设备，" +
-				"订阅减少时云端不再下发被移除的 bundle，但本机已落地的文件不会被自动清理。" +
+				"只接受用户平面的 bundle，退订后设备于下次同步清理未被修改的托管副本。" +
 				"语义是整体替换：没列出来的 bundle 等于退订。",
 			InputSchema: objectSchema(map[string]any{
 				"device_id": strProp("要修改订阅的设备 ID"),
@@ -665,6 +668,7 @@ func passThrough(args json.RawMessage, target any) (json.RawMessage, error) {
 func buildWriteAsset(args json.RawMessage) (json.RawMessage, error) {
 	var in struct {
 		Bundle       string `json:"bundle"`
+		Scope        string `json:"scope,omitempty"`
 		Manifest     string `json:"manifest,omitempty"`
 		BaseRevision string `json:"base_revision,omitempty"`
 		Message      string `json:"message,omitempty"`
@@ -684,6 +688,7 @@ func buildWriteAsset(args json.RawMessage) (json.RawMessage, error) {
 
 	payload := proto.AssetPayload{
 		Bundle:       in.Bundle,
+		Scope:        in.Scope,
 		Manifest:     []byte(in.Manifest),
 		BaseRevision: in.BaseRevision,
 		Message:      in.Message,

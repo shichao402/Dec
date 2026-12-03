@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -366,10 +367,11 @@ func (r *Renderer) Sync(dev ssot.Device, req proto.SyncRequest) (*proto.SyncResp
 	if err := r.states.RecordRoots(dev.ID, req.Roots); err != nil {
 		return nil, err
 	}
-	want, err := r.RenderFor(dev, req.Roots)
+	want, err := r.renderSnapshot(dev, true)
 	if err != nil {
 		return nil, err
 	}
+	want = filterRoots(want, req.Roots)
 	scope := externalDocumentScope(want, req.Projects)
 	state, err := r.states.Load(dev.ID)
 	if err != nil {
@@ -384,10 +386,17 @@ func (r *Renderer) Sync(dev ssot.Device, req proto.SyncRequest) (*proto.SyncResp
 	now := time.Now().UTC()
 	var files []proto.File
 	var overrides []proto.Override
+	// Once the successor has been acknowledged, a retried retirement must
+	// not delete a slot that is still wanted (e.g. when consolidating a legacy
+	// mixed bundle or when an offline device skips several migrations).
+	protected := map[string]bool{}
 
 	for _, f := range want.Files {
 		cur, seen := local[f.File.ID]
 		prev := state.Files[f.File.ID]
+		for _, path := range prev.Paths {
+			protected[retirementSlot(path, prev.Format, prev.Key)] = true
+		}
 		shapeOK := scope == nil || !isPlainDocument(f.File) ||
 			(prev.Hash == f.Hash && slices.Equal(prev.DocumentTargets, f.File.Targets))
 		if seen && cur.Hash == f.Hash && cur.Format == f.File.Format && cur.Key == f.File.Key && shapeOK {
@@ -442,12 +451,28 @@ func (r *Renderer) Sync(dev ssot.Device, req proto.SyncRequest) (*proto.SyncResp
 	deletes := make([]proto.File, 0, len(gone))
 	for _, id := range gone {
 		st := state.Files[id]
-		// 路径优先用代理这次上报的现场路径：代理不保存下发清单（需求 5.2），
-		// 但每次对账都会上报所管理落点的当前路径，那是最可靠的定位依据。
-		// 没有上报时退回上一次回执记下的路径。
 		paths := st.Paths
-		if cur, ok := local[id]; ok && len(cur.Paths) > 0 {
-			paths = cur.Paths
+		deleteHash := ""
+		if req.GuardedDeletes {
+			// Only a successful apply receipt proves that Dec wrote the old
+			// bytes. Paths reported in this sync are not proof of ownership.
+			paths = nil
+			deleteHash = st.Hash
+			if deleteHash != "" {
+				for _, path := range st.Paths {
+					if !protected[retirementSlot(path, st.Format, st.Key)] {
+						paths = append(paths, path)
+					}
+				}
+			}
+		} else {
+			bundle, moved := scopedLanding(id)
+			if moved || (bundle != "" && r.bundleWasMoved(bundle)) {
+				continue // Old agents must not unconditionally delete migrated files.
+			}
+			if cur, ok := local[id]; ok && len(cur.Paths) > 0 {
+				paths = cur.Paths
+			}
 		}
 		targets := make([]proto.Target, 0, len(paths))
 		for _, p := range paths {
@@ -455,11 +480,12 @@ func (r *Renderer) Sync(dev ssot.Device, req proto.SyncRequest) (*proto.SyncResp
 			targets = append(targets, proto.Target{Plan: proto.PlanUser, Path: p})
 		}
 		deletes = append(deletes, proto.File{
-			ID:      id,
-			Targets: targets,
-			Format:  st.Format,
-			Key:     st.Key,
-			Secret:  st.Secret,
+			ID:         id,
+			Targets:    targets,
+			Format:     st.Format,
+			Key:        st.Key,
+			Secret:     st.Secret,
+			DeleteHash: deleteHash,
 		})
 	}
 
@@ -483,6 +509,28 @@ func (r *Renderer) Sync(dev ssot.Device, req proto.SyncRequest) (*proto.SyncResp
 		Checks:           checksOf(want, state),
 		ProjectDocuments: scope,
 	}, nil
+}
+
+func (r *Renderer) bundleWasMoved(bundle string) bool {
+	if ssot.ValidateBundle(bundle) != nil {
+		return true
+	}
+	err := r.store.ReadSnapshot(func() error {
+		_, err := r.store.ReadFile(ssot.BundleMigrationFile(bundle))
+		return err
+	})
+	return !errors.Is(err, ssot.ErrNotFound)
+}
+
+func retirementSlot(path string, format proto.Format, key string) string {
+	path = normalizePath(path)
+	if looksLikeWindowsAbs(path) {
+		path = strings.ToLower(path)
+	}
+	if format != proto.FormatJSONKey {
+		key = ""
+	}
+	return path + "\x00" + key
 }
 
 // checksOf 生成“请核对这些落点”的清单（需求 5.2）。

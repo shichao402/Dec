@@ -18,7 +18,7 @@ func seedCredBundle(t *testing.T, f *fixture) {
 	t.Helper()
 	f.putSecret(t, "ssh-dec-github", "-----BEGIN OPENSSH PRIVATE KEY-----\r\nAAAA\r\n-----END OPENSSH PRIVATE KEY-----")
 	f.putSecret(t, "proj-env", "TOKEN=abc\n")
-	f.writeBundle(t, "creds", []assets.AssetFile{
+	seedLegacyBundle(t, f.store, "creds", []assets.AssetFile{
 		{Path: "ssh/dec_github", Content: []byte("{{secret:ssh-dec-github}}")},
 		{Path: "ssh/dec_github.pub", Content: []byte("ssh-ed25519 AAAA dec\n")},
 		{Path: "ssh/config", Content: []byte("Include config.d/dec.conf\r\n")},

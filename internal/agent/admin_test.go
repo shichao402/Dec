@@ -86,26 +86,28 @@ func TestAdminPageIsSelfContained(t *testing.T) {
 // 因为这是唯一能在此层发现“新加了一个写按钮但忘了确认”的方式。
 func TestAdminJSConfirmsEveryWrite(t *testing.T) {
 	writes := map[string]string{
-		"setKind":             "set_device_kind",
-		"revoke":              "revoke_device",
-		"openNewBundle":       "write_asset",
-		"addAssetFile":        "newFilePath",
-		"addFileItem":         "write_asset",
-		"saveAssetFile":       "write_asset",
-		"revealSecret":        "read_secret",
-		"editSecret":          "put_secret",
-		"openSecretForm":      "put_secret",
-		"removeSecret":        "delete_secret",
-		"rollback":            "rollback",
-		"addLocalProject":     "/api/projects",
-		"removeLocalProject":  "/api/projects",
-		"addCloudProject":     "put_project",
-		"removeCloudProject":  "delete_project",
-		"editSubscriptions":   "set_subscriptions",
-		"saveUpdateInterval":  "settings",
-		"runLegacyCleanup":    "/api/tools/legacy/execute",
-		"restoreLegacy":       "/api/tools/legacy/restore",
-		"deleteLegacyArchive": "/api/tools/legacy/delete",
+		"setKind":                  "set_device_kind",
+		"revoke":                   "revoke_device",
+		"openNewBundle":            "write_asset",
+		"addAssetFile":             "newFilePath",
+		"addFileItem":              "write_asset",
+		"saveAssetFile":            "write_asset",
+		"confirmBundleScope":       "bundle_scope",
+		"revealSecret":             "read_secret",
+		"editSecret":               "put_secret",
+		"openSecretForm":           "put_secret",
+		"removeSecret":             "delete_secret",
+		"rollback":                 "rollback",
+		"addLocalProject":          "/api/projects",
+		"removeLocalProject":       "/api/projects",
+		"addCloudProject":          "put_project",
+		"removeCloudProject":       "delete_project",
+		"editProjectSubscriptions": "put_project",
+		"editSubscriptions":        "set_subscriptions",
+		"saveUpdateInterval":       "settings",
+		"runLegacyCleanup":         "/api/tools/legacy/execute",
+		"restoreLegacy":            "/api/tools/legacy/restore",
+		"deleteLegacyArchive":      "/api/tools/legacy/delete",
 	}
 	for fn, method := range writes {
 		body := funcBody(t, adminJS, fn)
@@ -147,7 +149,7 @@ func TestAdminJSSecretNeverListed(t *testing.T) {
 func TestAdminJSEscapesRenderedContent(t *testing.T) {
 	// 资产名、密钥名、提交说明都来自用户自己写的内容，
 	// 直接拼进 innerHTML 会被一个引号搞坏页面结构。
-	for _, fn := range []string{"loadBundles", "loadSecrets", "loadDevices", "loadHistory", "loadProjects",
+	for _, fn := range []string{"loadBundles", "loadSecrets", "loadDevices", "loadHistory", "renderProjectCards",
 		"renderLegacyScan", "renderLegacyResult", "renderLegacyHint", "loadLegacyArchives", "openLegacyArchive", "legacyPathLine"} {
 		body := funcBody(t, adminJS, fn)
 		if body == "" {

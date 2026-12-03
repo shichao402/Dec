@@ -41,6 +41,7 @@ func (s *Server) mWriteAsset(req *proto.Request, payload any, dev ssot.Device) *
 
 	out, err := s.assets.WriteAsset(assets.WriteAssetInput{
 		Bundle:       in.Bundle,
+		Scope:        ssot.Plane(in.Scope),
 		Files:        files,
 		Manifest:     in.Manifest,
 		BaseRevision: in.BaseRevision,
@@ -173,6 +174,7 @@ func (s *Server) mEditAssetFile(req *proto.Request, payload any, dev ssot.Device
 
 // BundleInfo 是管理面看到的 bundle 概要。
 type BundleInfo struct {
+	Scope   string                   `json:"scope,omitempty"`
 	Name    string                   `json:"name"`
 	Items   int                      `json:"items"`
 	Kinds   []string                 `json:"kinds"`
@@ -207,6 +209,7 @@ func (s *Server) mListAssets(req *proto.Request, dev ssot.Device) *proto.Respons
 			Name:   name,
 			Items:  len(m.Items),
 			Kinds:  sortedKeys(kinds),
+			Scope:  string(m.DistributionScope()),
 			Mirror: m.Mirror,
 		})
 	}
@@ -265,6 +268,7 @@ func (s *Server) mReadAsset(req *proto.Request, payload any, dev ssot.Device) *p
 		Bundle:   bundle,
 		Revision: head,
 		Mirror:   manifest.Mirror,
+		Scope:    string(manifest.DistributionScope()),
 		Items:    make([]proto.AssetEntry, 0, len(manifest.Items)),
 		Files:    make([]proto.AssetItem, 0, len(files)),
 	}

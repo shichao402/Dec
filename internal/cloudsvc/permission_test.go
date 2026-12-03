@@ -84,7 +84,7 @@ func TestMCPCanWriteAsset(t *testing.T) {
 	h := newHarness(t, "1.0.0")
 	cert := h.registerDevice("dev-a", "MacBook")
 	req := mcpRequest(t, proto.MethodWriteAsset, &proto.AssetPayload{
-		Bundle: "woa",
+		Bundle: "woa", Scope: "user",
 		Items: []proto.AssetItem{
 			{Path: "a.md", Content: []byte("hello")},
 		},
