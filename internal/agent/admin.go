@@ -1,5 +1,27 @@
 package agent
 
+import (
+	"html"
+	"sort"
+	"strings"
+)
+
+const supportedIDEsPlaceholder = "<!-- supported-ides -->"
+
+func renderAdminPage() string {
+	var rows strings.Builder
+	names := HostNames()
+	sort.Strings(names)
+	for _, name := range names {
+		host := hosts[name]
+		if host.label == "" {
+			continue
+		}
+		rows.WriteString(`<tr><th scope="row">` + html.EscapeString(host.label) + `</th><td><code>` + html.EscapeString(name) + `</code></td></tr>`)
+	}
+	return strings.Replace(adminHTML, supportedIDEsPlaceholder, rows.String(), 1)
+}
+
 // 管理面的页面外壳（需求 14.1、14.2）。
 //
 // 需求明确要求管理面不得在公网暴露 Web 页面：浏览器访问的是代理在
@@ -234,6 +256,14 @@ dialog::backdrop { background:rgba(0,0,0,.4); }
   <section id="page-settings">
     <h2>设置</h2>
     <p class="sub">这里改的是云端全局设置，写入即对全部设备生效。权威值只存在云端，本机不缓存。</p>
+    <div class="card" id="supportedIDEs">
+      <h3>内置支持的 IDE</h3>
+      <p class="sub">这是当前代理版本的内置适配清单，不代表本机已安装这些宿主。清单只读，不能添加、移除或启停。</p>
+      <table>
+        <thead><tr><th scope="col">IDE / 智能体客户端</th><th scope="col">宿主标识</th></tr></thead>
+        <tbody><!-- supported-ides --></tbody>
+      </table>
+    </div>
     <div class="card">
       <h3>自动更新</h3>
       <p class="sub" style="margin:0 0 12px">代理定时检查新版本、下载并静默替换。版本一旦不对齐，握手会立刻叫醒它检查一次，所以这里的间隔只是兜底节奏。</p>

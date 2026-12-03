@@ -34,10 +34,14 @@ const (
 // 表里刻意写死而不用 IDE 探测结果，因为探测结果会被环境影响，
 // 而白名单必须是确定、可审计的。
 type hostDirs struct {
+	// label 是管理面的 IDE 展示名；为空表示该落点不是 IDE。
+	label string
 	// userDir 是用户级根目录，相对用户目录；为空表示不支持用户平面。
 	userDir string
 	// projectDir 是项目级根目录，相对项目根；为空表示不支持项目平面。
 	projectDir string
+	// projectSkillBase 覆盖项目级 Skill 的宿主根，不含 skills 目录本身。
+	projectSkillBase string
 	// userMCP 是用户级 MCP 配置文件，相对用户目录；为空则用 <userDir>/mcp.json。
 	userMCP string
 	// projectMCP 是项目级 MCP 配置文件，相对项目根；为空则用 <projectDir>/mcp.json。
@@ -51,11 +55,12 @@ type hostDirs struct {
 // Codex 的 MCP 配置是 TOML，协议层没有 TOML 段合并，所以 jsonKey 为 false，
 // 它不会收到 mcp.json 类型的下发（云端 render 层的 jsonKeyHosts 与此一致）。
 var hosts = map[string]hostDirs{
-	"cursor": {userDir: ".cursor", projectDir: ".cursor", jsonKey: true},
+	"cursor": {label: "Cursor", userDir: ".cursor", projectDir: ".cursor", jsonKey: true},
 	// Claude Code 的用户级 MCP 在 ~/.claude.json 顶层 mcpServers，项目级在项目根
 	// 的 .mcp.json；~/.claude 只是它的数据目录（skills/rules 仍在那里）。
 	// 之前两处都按默认规则推成了 <dir>/mcp.json，Claude 根本不读那个文件（ADR 0057）。
 	"claude": {
+		label:      "Claude Code",
 		userDir:    ".claude",
 		projectDir: ".claude",
 		userMCP:    ".claude.json",
@@ -64,14 +69,16 @@ var hosts = map[string]hostDirs{
 	},
 	// CodeBuddy 用户级 MCP 在 ~/.codebuddy/mcp.json（默认规则即可，ADR 0056）；
 	// 项目级才是项目根的 .mcp.json。
-	"codebuddy": {userDir: ".codebuddy", projectDir: ".codebuddy", projectMCP: ".mcp.json", jsonKey: true},
-	"codex":     {userDir: ".codex", projectDir: ".codex", projectMCP: ".codex/config.toml"},
+	"codebuddy": {label: "CodeBuddy", userDir: ".codebuddy", projectDir: ".codebuddy", projectMCP: ".mcp.json", jsonKey: true},
+	"codex":     {label: "Codex", userDir: ".codex", projectDir: ".codex", projectMCP: ".codex/config.toml"},
 	"with": {
-		userDir:    filepath.Join(".bg-agent", "config-with-app"),
-		projectDir: ".with",
-		userMCP:    filepath.Join(".bg-agent", "config-with-app", "mcp_config.json"),
-		projectMCP: ".with/mcp_config.json",
-		jsonKey:    true,
+		label:            "With",
+		userDir:          filepath.Join(".bg-agent", "config-with-app"),
+		projectDir:       ".with",
+		projectSkillBase: ".agent", // With 桌面版 FAQ：工程级 Skill 在 .agent/skills。
+		userMCP:          filepath.Join(".bg-agent", "config-with-app", "mcp_config.json"),
+		projectMCP:       ".with/mcp_config.json", // 保留旧落点；With 尚未确认从此加载。
+		jsonKey:          true,
 	},
 	// dec 是 Dec 自有的落点根，不跟随任何 IDE（需求 23.2 之外的补充）。
 	RootDec: {userDir: ".dec", projectDir: ".dec"},
@@ -165,7 +172,7 @@ func (r *Resolver) Resolve(t proto.Target) (string, error) {
 		if t.Path == FileMCP && dirs.projectMCP != "" {
 			return filepath.Join(root, filepath.FromSlash(dirs.projectMCP)), nil
 		}
-		base = filepath.Join(root, dirs.projectDir)
+		base = filepath.Join(root, dirs.projectBaseFor(t.Path))
 	default:
 		return "", fmt.Errorf("%w: 未知平面 %q", ErrNotAllowed, t.Plan)
 	}
@@ -195,6 +202,13 @@ func (r *Resolver) Resolve(t proto.Target) (string, error) {
 		return "", err
 	}
 	return full, nil
+}
+
+func (d hostDirs) projectBaseFor(rel string) string {
+	if d.projectSkillBase != "" && strings.HasPrefix(rel, DirSkills+"/") {
+		return d.projectSkillBase
+	}
+	return d.projectDir
 }
 
 // splitCategory 拆分 "类别/其余路径"。

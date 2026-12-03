@@ -113,6 +113,41 @@ curl -s http://127.0.0.1:43679/api/status
 - 端口变了，下一轮启动会把地址更新成新端口。
 - 你在宿主里把 `dec_vault` 关掉了（`disabled: true`），更新地址时保持关闭，不会被悄悄打开。
 
+### 内置 IDE 清单
+
+管理面「设置 → 内置支持的 IDE」列出 Claude Code、CodeBuddy、Codex、Cursor 和 With。清单随代理版本发布，只读，不是本机安装探测结果，不能按设备或项目增删宿主。Bundle 条目仍可通过 manifest 的 `host` 限定分发目标；这不改变 Dec 内置支持的 IDE。
+
+### With 桌面版：用户级与工程级
+
+这里的「工程级」与「项目级」指同一个范围：With 对话所选的本地项目根目录。它不同于所有项目共用的用户级设置，也不同于 Knot 云端智能体所挂载的能力。
+
+| 能力 | 用户级 | 工程级 |
+|---|---|---|
+| Skill | `~/.bg-agent/config-with-app/skills/<name>/SKILL.md` | `<项目根>/.agent/skills/<name>/SKILL.md` |
+| MCP | 「智能体·技能 → MCP」管理；本地文件 `~/.bg-agent/config-with-app/mcp_config.json`，条目位于 `mcpServers` | 未确认 With 桌面版支持从仓库自动加载 MCP，不能类推 Skill 的 `.agent/` 目录。 |
+| Rules | 「设置 → 上下文管理 → 用户规则」，或 `~/.agents/AGENTS.md` | `<项目根>/AGENTS.md`，With 在该项目的新对话中自动附带内容。 |
+
+Dec 保留 `.with/mcp_config.json` 作为旧分发路径；Dec 写入此文件不等于 With 会加载它。`.agent/mcp_config.json`、`.agent/mcp.json` 和项目根 `.mcp.json` 也不是已验证的 With 入口。项目专用的 MCP 不应为绕过这一限制而改写到用户级，因为那会让其他项目也能使用它。
+
+Dec 现在把 With 工程级 Skill 下发到 `.agent/skills/`。升级后在新对话里验证；不要把旧的 `.with/skills/` 当成有效目录，也不要直接删除整个 `.with/` 目录。Dec 不自动合并或覆盖 `AGENTS.md`，请把需要的项目规则写入已有文件；不要把 Dec 的 Rules 文件副本当成 With 的自动加载入口。
+
+Skill 的 `SKILL.md` 至少包含 `name` 和 `description` 两项 YAML frontmatter。配置后新建对话，通过输入 `/技能名` 或明确请 With 使用该 Skill 验证，不要只检查磁盘上是否有文件。
+
+With 的用户级 Streamable HTTP MCP 示例。使用 With 的配置界面添加，或合并到现有 `mcpServers`（不要覆盖其他条目或提交凭据）。`dec_vault` 通常已经由 Dec 自动注册，无需再添加一条：
+
+```json
+{
+  "mcpServers": {
+    "dec_vault": {
+      "transportType": "streamable-http",
+      "url": "http://127.0.0.1:43679/mcp"
+    }
+  }
+}
+```
+
+依据：[With 桌面版 FAQ](https://iwiki.woa.com/p/4031123450)、[With 团队规则（AGENTS.md）](https://iwiki.woa.com/p/4020948061)、[With 桌面版技能与 MCP](https://iwiki.woa.com/p/4020590644)。
+
 ### 排查命令
 
 ```bash

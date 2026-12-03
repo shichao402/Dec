@@ -61,6 +61,29 @@ func TestAdminPageServed(t *testing.T) {
 	}
 }
 
+func TestAdminShowsBuiltInIDEsReadOnly(t *testing.T) {
+	l := newTestLoopback(t, LoopbackOptions{})
+	body := getPath(t, l, "/admin").Body.String()
+	_, card, found := strings.Cut(body, `id="supportedIDEs">`)
+	if !found {
+		t.Fatal("设置页缺少内置 IDE 清单")
+	}
+	card, _, _ = strings.Cut(card, "</div>")
+	for _, want := range []string{"Claude Code", "CodeBuddy", "Codex", "Cursor", "With", "清单只读"} {
+		if !strings.Contains(card, want) {
+			t.Errorf("清单缺少 %q", want)
+		}
+	}
+	if strings.Count(card, `<th scope="row">`) != 5 {
+		t.Errorf("清单应恰好有五个 IDE：%s", card)
+	}
+	for _, unexpected := range []string{"<code>dec</code>", "<input", "<select", "<button", "<form"} {
+		if strings.Contains(card, unexpected) {
+			t.Errorf("只读 IDE 清单不应包含 %q", unexpected)
+		}
+	}
+}
+
 // TestAdminPageIsSelfContained 验证页面不依赖任何外部资源。
 //
 // 代理是下载即跑的单文件程序，页面必须在断网、无 CDN 的环境里也能打开。

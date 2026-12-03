@@ -137,9 +137,9 @@ items:
 	}
 	user := hosts["with"].userDir
 	sync()
-	check(file(inside.Path, ".with"), raw)
-	check(file(outside.Path, ".with"), raw)
-	check(file(unrelated.Path, ".with"), "")
+	check(file(inside.Path, ".agent"), raw)
+	check(file(outside.Path, ".agent"), raw)
+	check(file(unrelated.Path, ".agent"), "")
 	check(file(home, user), "")
 	local := file(inside.Path, ".cursor")
 	if err := os.WriteFile(local, []byte("local project edits"), 0o600); err != nil {
@@ -152,8 +152,8 @@ items:
 	}
 	sync()
 	check(file(home, user), raw)
-	check(file(inside.Path, ".with"), "")
-	check(file(outside.Path, ".with"), "")
+	check(file(inside.Path, ".agent"), "")
+	check(file(outside.Path, ".agent"), "")
 	check(local, "local project edits")
 	if _, err := projectStore.Put(proto.PutProjectRequest{ID: unrelated.ID, DeviceID: dev.ID, Path: unrelated.Path, Bundles: []string{bundle}}, author); err == nil {
 		t.Fatal("project must not subscribe to a user-plane bundle")
@@ -166,9 +166,9 @@ items:
 	sync()
 	check(file(home, user), "")
 	check(local, "local global edits")
-	check(file(inside.Path, ".with"), "")
-	check(file(outside.Path, ".with"), raw)
-	check(file(unrelated.Path, ".with"), "")
+	check(file(inside.Path, ".agent"), "")
+	check(file(outside.Path, ".agent"), raw)
+	check(file(unrelated.Path, ".agent"), "")
 	if _, err := projectStore.SetSubscriptions(dev.ID, []string{bundle}, author); err == nil {
 		t.Fatal("device must not subscribe to a project-plane bundle")
 	}

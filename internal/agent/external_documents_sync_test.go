@@ -124,8 +124,8 @@ items:
 	}
 	check := func(p string, want bool) {
 		t.Helper()
-		for _, file := range []string{"skills/demo/SKILL.md", "rules/style.mdc"} {
-			name := filepath.Join(p, ".with", filepath.FromSlash(file))
+		for _, file := range []string{".agent/skills/demo/SKILL.md", ".with/rules/style.mdc"} {
+			name := filepath.Join(p, filepath.FromSlash(file))
 			_, err := os.Stat(name)
 			if want && err != nil || !want && !os.IsNotExist(err) {
 				t.Fatalf("%s should exist=%v: %v", name, want, err)

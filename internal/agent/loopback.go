@@ -231,8 +231,7 @@ func (l *Loopback) handleIndex(w http.ResponseWriter, r *http.Request) {
 
 // handleAdmin 返回管理面页面（需求 14.1、14.2）。
 //
-// 页面本身不含任何数据：一切内容都靠 /api/call 现取。这样页面可以被缓存、
-// 被截图、被投屏而不会顺带泄漏资产与密钥。
+// 页面只含随二进制发布的内置数据；用户数据由 API 加载，避免把资产或密钥直接嵌进页面。
 func (l *Loopback) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -241,7 +240,7 @@ func (l *Loopback) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	// 页面内容随二进制一起升级，缓存住就等于升级后人还看着旧页面。
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write([]byte(adminHTML))
+	_, _ = w.Write([]byte(renderAdminPage()))
 }
 
 // handleAdminJS 返回管理面脚本。

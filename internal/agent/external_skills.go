@@ -128,6 +128,16 @@ func plainProjectDir(st os.FileInfo) bool {
 }
 
 func (r *Resolver) openExternalDocument(t proto.Target) (*os.Root, string, error) {
+	return r.openExternalDocumentAt(t, "")
+}
+
+func isLegacyWithProjectSkill(t proto.Target, project, full string) bool {
+	return t.Root == "with" && t.Plan == proto.PlanProject && full != "" && strings.HasPrefix(t.Path, DirSkills+"/") &&
+		cleanPathKey(full) == cleanPathKey(filepath.Join(project, ".with", filepath.FromSlash(t.Path)))
+}
+
+// receiptPath is nonempty only when removing a file that Dec previously wrote.
+func (r *Resolver) openExternalDocumentAt(t proto.Target, receiptPath string) (*os.Root, string, error) {
 	project, ok := r.projects[t.ProjectID]
 	dirs, known := hosts[t.Root]
 	if !ok || !permitsExternalDocument(r.externalDocs[t.ProjectID], t.Path) || t.Plan != proto.PlanProject || isWithin(r.home, project) ||
@@ -135,11 +145,16 @@ func (r *Resolver) openExternalDocument(t proto.Target) (*os.Root, string, error
 		!known || t.Root == RootDec || dirs.projectDir == "" {
 		return nil, "", fmt.Errorf("%w: 项目 %q 未授权此路径下的 Skill 或 Rule", ErrNotAllowed, t.ProjectID)
 	}
+	base := dirs.projectBaseFor(t.Path)
+	if isLegacyWithProjectSkill(t, project, receiptPath) {
+		// Only removal may resolve the legacy root, and it checks the receipt's hash.
+		base = ".with"
+	}
+	name := filepath.Join(base, filepath.FromSlash(t.Path))
 	root, err := openExternalProject(project)
 	if err != nil {
 		return nil, "", err
 	}
-	name := filepath.Join(dirs.projectDir, filepath.FromSlash(t.Path))
 	if err := checkPlainPath(root, name, true, true); err != nil {
 		_ = root.Close()
 		return nil, "", err
@@ -355,6 +370,18 @@ func (w *Writer) reconcileExternalDocuments(scope *proto.ProjectDocuments) ([]st
 		if filepath.Base(w.receiptPath(receipt.Path)) != entry.Name() || receipt.ID == "" || receipt.Hash == "" {
 			continue
 		}
+		if isLegacyWithProjectSkill(receipt.Target, local, receipt.Path) {
+			// Do not remove a still-subscribed old copy until the new landing is owned.
+			next, err := w.resolver.Resolve(receipt.Target)
+			if err != nil {
+				continue
+			}
+			if wanted[cleanPathKey(next)] == receipt.ID {
+				if current, err := w.externalReceiptAt(next); err != nil || current.ID != receipt.ID || current.Target != receipt.Target {
+					continue
+				}
+			}
+		}
 		deleted, err := w.removeExternalDocument(receipt)
 		if err != nil {
 			failures = append(failures, err)
@@ -371,7 +398,7 @@ func (w *Writer) reconcileExternalDocuments(scope *proto.ProjectDocuments) ([]st
 }
 
 func (w *Writer) removeExternalDocument(receipt externalReceipt) (bool, error) {
-	root, rel, err := w.resolver.openExternalDocument(receipt.Target)
+	root, rel, err := w.resolver.openExternalDocumentAt(receipt.Target, receipt.Path)
 	if err != nil {
 		return false, err
 	}

@@ -137,8 +137,8 @@ func TestExternalDocumentRetirementAndRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := &proto.ProjectDocuments{Projects: LocalProjects(projects), Files: []proto.ProjectDocument{{ID: f.ID, Targets: f.Targets[1:]}}}
-	absA := filepath.Join(a, ".with", "skills", "demo", "SKILL.md")
-	absB := filepath.Join(b, ".with", "skills", "demo", "SKILL.md")
+	absA := filepath.Join(a, ".agent", "skills", "demo", "SKILL.md")
+	absB := filepath.Join(b, ".agent", "skills", "demo", "SKILL.md")
 	w.SetArchiveDir(state)
 	if removed, err := w.reconcileExternalDocuments(scope); err != nil || len(removed) != 1 || removed[0] != absA {
 		t.Fatalf("unsubscribing only A: %+v %v", removed, err)
@@ -160,9 +160,53 @@ func TestExternalDocumentRetirementAndRevocation(t *testing.T) {
 	}
 }
 
+func TestExternalWithSkillMigration(t *testing.T) {
+	for _, tc := range []struct {
+		name, oldContent string
+		wantRemoved      bool
+	}{{"unchanged", "original", true}, {"edited", "local edit", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, outside := externalTestDir(t), externalTestDir(t)
+			p := Project{ID: "p", Path: outside, AllowExternalDocuments: true}
+			w := NewWriter(NewResolver(home, []Project{p}), home)
+			w.SetArchiveDir(t.TempDir())
+			target := proto.Target{Plan: proto.PlanProject, ProjectID: p.ID, ProjectPath: p.Path, Root: "with", Path: "skills/demo/SKILL.md"}
+			f := proto.File{ID: "demo", Format: proto.FormatWhole, Targets: []proto.Target{target}, Content: "original"}
+			previous := filepath.Join(outside, ".with", filepath.FromSlash(target.Path))
+			if err := writeFileAtomic(previous, []byte(tc.oldContent), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			data, err := jsonMarshalIndent(externalReceipt{ID: f.ID, Path: previous, Hash: hashOf([]byte(f.Content)), Target: target})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := writeFileAtomic(w.receiptPath(previous), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			scope := &proto.ProjectDocuments{Projects: LocalProjects([]Project{p}), Files: []proto.ProjectDocument{{ID: f.ID, Targets: f.Targets}}}
+			if removed, err := w.reconcileExternalDocuments(scope); err != nil || len(removed) != 0 {
+				t.Fatalf("previous skill retired before new landing: %v, %v", removed, err)
+			}
+			if _, err := w.Apply(f); err != nil {
+				t.Fatal(err)
+			}
+			current := filepath.Join(outside, ".agent", filepath.FromSlash(target.Path))
+			if got, err := os.ReadFile(current); err != nil || string(got) != f.Content {
+				t.Fatalf("new landing: %q, %v", got, err)
+			}
+			if removed, err := w.reconcileExternalDocuments(scope); err != nil || (len(removed) == 1) != tc.wantRemoved {
+				t.Fatalf("reconciling old skill: %v, %v", removed, err)
+			}
+			if got, err := os.ReadFile(previous); tc.wantRemoved && !os.IsNotExist(err) || !tc.wantRemoved && (err != nil || string(got) != tc.oldContent) {
+				t.Fatalf("old landing: %q, %v", got, err)
+			}
+		})
+	}
+}
+
 func TestExternalDocumentRejectsLinkedHost(t *testing.T) {
 	home, outside, other := externalTestDir(t), externalTestDir(t), externalTestDir(t)
-	link := filepath.Join(outside, ".with")
+	link := filepath.Join(outside, ".agent")
 	if runtime.GOOS == "windows" {
 		if output, err := sysproc.Command("cmd.exe", "/d", "/c", "mklink", "/J", link, other).CombinedOutput(); err != nil {
 			t.Fatalf("creating test junction: %v %s", err, output)
