@@ -80,6 +80,16 @@ var hosts = map[string]hostDirs{
 		projectMCP:       ".with/mcp_config.json", // 保留旧落点；With 尚未确认从此加载。
 		jsonKey:          true,
 	},
+	// Antigravity（App / IDE / CLI）全局配置统一在 ~/.gemini/config/，项目级在 .agents/。
+	// 不用 .agent：那是 With 工程级 Skill 落点，且常作为本地工作区目录被忽略。
+	"antigravity": {
+		label:      "Antigravity",
+		userDir:    filepath.Join(".gemini", "config"),
+		projectDir: ".agents",
+		userMCP:    filepath.Join(".gemini", "config", "mcp_config.json"),
+		projectMCP: ".agents/mcp_config.json",
+		jsonKey:    true,
+	},
 	// dec 是 Dec 自有的落点根，不跟随任何 IDE（需求 23.2 之外的补充）。
 	RootDec: {userDir: ".dec", projectDir: ".dec"},
 }
@@ -148,7 +158,7 @@ func (r *Resolver) Resolve(t proto.Target) (string, error) {
 		return "", fmt.Errorf("%w: 落点路径为空", ErrNotAllowed)
 	}
 
-	var base string
+	var base, projectRoot string
 	switch t.Plan {
 	case proto.PlanUser:
 		if dirs.userDir == "" {
@@ -169,9 +179,7 @@ func (r *Resolver) Resolve(t proto.Target) (string, error) {
 				return "", fmt.Errorf("%w: 外部项目 %q 需要本机授权且只允许 Skill 或 Rule 落点", ErrNotAllowed, root)
 			}
 		}
-		if t.Path == FileMCP && dirs.projectMCP != "" {
-			return filepath.Join(root, filepath.FromSlash(dirs.projectMCP)), nil
-		}
+		projectRoot = root
 		base = filepath.Join(root, dirs.projectBaseFor(t.Path))
 	default:
 		return "", fmt.Errorf("%w: 未知平面 %q", ErrNotAllowed, t.Plan)
@@ -183,6 +191,9 @@ func (r *Resolver) Resolve(t proto.Target) (string, error) {
 		}
 		if t.Plan == proto.PlanUser && dirs.userMCP != "" {
 			return filepath.Join(r.home, filepath.FromSlash(dirs.userMCP)), nil
+		}
+		if t.Plan == proto.PlanProject && dirs.projectMCP != "" {
+			return filepath.Join(projectRoot, filepath.FromSlash(dirs.projectMCP)), nil
 		}
 		return filepath.Join(base, FileMCP), nil
 	}

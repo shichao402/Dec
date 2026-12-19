@@ -46,14 +46,14 @@ const (
 
 // allHosts 是服务端认识的宿主。名字必须与代理侧 internal/agent 的宿主表一致，
 // 否则代理无法把宿主名展开成目录。
-var allHosts = []string{"cursor", "claude", "codebuddy", "codex", "with"}
+var allHosts = []string{"cursor", "claude", "codebuddy", "codex", "with", "antigravity"}
 
 // jsonKeyHosts 是 MCP 配置为 JSON、可以用 json_key 合并格式下发的宿主。
 //
 // Codex 的 MCP 配置是 TOML（.codex/config.toml），协议层目前只有 whole 和 json_key
 // 两种落盘方式，没有 TOML 段合并，所以这里不参与 MCP 下发。
 // 需要覆盖 Codex 时再给协议加一个 toml_section 格式，不要在渲染层假装它是 JSON。
-var jsonKeyHosts = []string{"cursor", "claude", "codebuddy", "with"}
+var jsonKeyHosts = []string{"cursor", "claude", "codebuddy", "with", "antigravity"}
 
 func knownHost(name string) bool {
 	for _, h := range allHosts {

@@ -69,13 +69,13 @@ func TestAdminShowsBuiltInIDEsReadOnly(t *testing.T) {
 		t.Fatal("设置页缺少内置 IDE 清单")
 	}
 	card, _, _ = strings.Cut(card, "</div>")
-	for _, want := range []string{"Claude Code", "CodeBuddy", "Codex", "Cursor", "With", "清单只读"} {
+	for _, want := range []string{"Antigravity", "Claude Code", "CodeBuddy", "Codex", "Cursor", "With", "清单只读"} {
 		if !strings.Contains(card, want) {
 			t.Errorf("清单缺少 %q", want)
 		}
 	}
-	if strings.Count(card, `<th scope="row">`) != 5 {
-		t.Errorf("清单应恰好有五个 IDE：%s", card)
+	if strings.Count(card, `<th scope="row">`) != 6 {
+		t.Errorf("清单应恰好有六个 IDE：%s", card)
 	}
 	for _, unexpected := range []string{"<code>dec</code>", "<input", "<select", "<button", "<form"} {
 		if strings.Contains(card, unexpected) {

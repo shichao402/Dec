@@ -31,7 +31,7 @@ const (
 	// mcpServersKey 是各 JSON 宿主放 MCP 服务器定义的容器键。
 	//
 	// 这个键不是 Dec 自己的约定，是宿主要求：cursor / claude / codebuddy /
-	// with 都只读这个对象下的键。写到文件顶层的条目是合法 JSON，
+	// with / antigravity 都只读这个对象下的键。写到文件顶层的条目是合法 JSON，
 	// 只是永远没人读，所以这个错误只能靠人来发现，必须在写的地方守住。
 	mcpServersKey = "mcpServers"
 )
@@ -357,8 +357,8 @@ func managedEntry(full string, data []byte, key string) ([]byte, bool) {
 // 只动目标键，其它键按原始字节回写：这样用户自己的 MCP 配置即使格式很怪，
 // 也不会因为我们的反序列化而变形。文件不存在时新建。
 //
-// 条目必须落在 mcpServers 容器里。这个位置不是可选风格：四个 JSON 宿主
-// （cursor / claude / codebuddy / with）都只读 mcpServers 下的键，写在顶层
+// 条目必须落在 mcpServers 容器里。这个位置不是可选风格：五个 JSON 宿主
+// （cursor / claude / codebuddy / with / antigravity）都只读 mcpServers 下的键，写在顶层
 // 的文件仍然是合法 JSON，所以不报错、不告警，只是那条 MCP 永远不会被加载
 // ——失败是静默的，比写坏文件更难发现。
 func mergeJSONKey(full, key, value string) ([]byte, error) {
@@ -367,7 +367,7 @@ func mergeJSONKey(full, key, value string) ([]byte, error) {
 		return nil, fmt.Errorf("读取 %q 失败: %w", full, err)
 	}
 	root := map[string]json.RawMessage{}
-	if len(existing) > 0 {
+	if len(bytes.TrimSpace(existing)) > 0 {
 		if err := json.Unmarshal(existing, &root); err != nil {
 			// 用户手写坏了共享配置文件：按空对象处理会静默丢掉他的配置，
 			// 所以这里直接报错，让人来处理。
@@ -443,7 +443,7 @@ func marshalIndentJSON(m map[string]json.RawMessage) []byte {
 // 那种残留在卸载时也要清掉，否则文件里会一直留着一个没人读的键。
 func removeJSONKey(full, key string) error {
 	existing, err := readFileOrEmpty(full)
-	if err != nil || len(existing) == 0 {
+	if err != nil || len(bytes.TrimSpace(existing)) == 0 {
 		return err
 	}
 	root := map[string]json.RawMessage{}

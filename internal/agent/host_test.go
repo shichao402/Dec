@@ -117,9 +117,17 @@ func TestResolveMCPOnlyForJSONHosts(t *testing.T) {
 		t.Fatalf("cursor MCP 落点 %q", got)
 	}
 
-	// codex 的 MCP 配置是 TOML，协议层没有段合并语义。
+	// codex 的 MCP 配置是 TOML，协议层没有段合并语义，用户级与项目级都必须拒绝。
 	if _, err := r.Resolve(proto.Target{Plan: proto.PlanUser, Root: "codex", Path: FileMCP}); err == nil {
-		t.Fatal("codex 的 MCP 落点应被拒绝")
+		t.Fatal("codex 用户级 MCP 落点应被拒绝")
+	}
+	codexProj := filepath.Join(home, "work", "cx")
+	if err := os.MkdirAll(codexProj, 0o755); err != nil {
+		t.Fatalf("建项目目录失败: %v", err)
+	}
+	if _, err := NewResolver(home, []Project{{ID: "p-codex", Path: codexProj}}).Resolve(
+		proto.Target{Plan: proto.PlanProject, ProjectID: "p-codex", Root: "codex", Path: FileMCP}); err == nil {
+		t.Fatal("codex 项目级 MCP 落点应被拒绝")
 	}
 
 	// CodeBuddy 用户级读 ~/.codebuddy/mcp.json，不是 ~/.mcp.json（ADR 0056）。
@@ -198,9 +206,67 @@ func TestResolveAbsoluteOnlyForDelete(t *testing.T) {
 	}
 }
 
+// TestResolveAntigravityPaths 锁住 Antigravity 用户级与项目级全部落点。
+func TestResolveAntigravityPaths(t *testing.T) {
+	home := testHome(t)
+	proj := filepath.Join(home, "work", "ag")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatalf("建项目目录失败: %v", err)
+	}
+	r := NewResolver(home, []Project{{ID: "p1", Path: proj}})
+
+	cases := []struct {
+		name   string
+		target proto.Target
+		want   string
+	}{
+		{
+			name:   "user skill",
+			target: proto.Target{Plan: proto.PlanUser, Root: "antigravity", Path: "skills/demo/SKILL.md"},
+			want:   filepath.Join(home, ".gemini", "config", "skills", "demo", "SKILL.md"),
+		},
+		{
+			name:   "user rule",
+			target: proto.Target{Plan: proto.PlanUser, Root: "antigravity", Path: "rules/style.md"},
+			want:   filepath.Join(home, ".gemini", "config", "rules", "style.md"),
+		},
+		{
+			name:   "user mcp",
+			target: proto.Target{Plan: proto.PlanUser, Root: "antigravity", Path: FileMCP},
+			want:   filepath.Join(home, ".gemini", "config", "mcp_config.json"),
+		},
+		{
+			name:   "project skill",
+			target: proto.Target{Plan: proto.PlanProject, ProjectID: "p1", Root: "antigravity", Path: "skills/demo/SKILL.md"},
+			want:   filepath.Join(proj, ".agents", "skills", "demo", "SKILL.md"),
+		},
+		{
+			name:   "project rule",
+			target: proto.Target{Plan: proto.PlanProject, ProjectID: "p1", Root: "antigravity", Path: "rules/style.md"},
+			want:   filepath.Join(proj, ".agents", "rules", "style.md"),
+		},
+		{
+			name:   "project mcp",
+			target: proto.Target{Plan: proto.PlanProject, ProjectID: "p1", Root: "antigravity", Path: FileMCP},
+			want:   filepath.Join(proj, ".agents", "mcp_config.json"),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := r.Resolve(tc.target)
+			if err != nil {
+				t.Fatalf("Resolve(%+v) 失败: %v", tc.target, err)
+			}
+			if got != tc.want {
+				t.Fatalf("落点 %q，期望 %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestHostNamesIncludeDecRoot(t *testing.T) {
 	names := strings.Join(HostNames(), ",")
-	for _, want := range []string{"cursor", "claude", "codebuddy", "codex", "with", RootDec} {
+	for _, want := range []string{"cursor", "claude", "codebuddy", "codex", "with", "antigravity", RootDec} {
 		if !strings.Contains(names, want) {
 			t.Fatalf("白名单缺少宿主 %q：%s", want, names)
 		}

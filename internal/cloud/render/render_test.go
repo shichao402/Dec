@@ -157,9 +157,9 @@ items:
 	if want := "<!-- " + notice.Line(notice.Locator{Bundle: "woa", Path: "demo/SKILL.md"}) + " -->\n# Demo\n"; skillMD.File.Content != want {
 		t.Fatalf("SKILL.md 内容错误: %q", skillMD.File.Content)
 	}
-	// 两个平面 × 五种宿主 = 10 个落点。
-	if len(skillMD.File.Targets) != 10 {
-		t.Fatalf("skill 落点数应为 10，实际 %d: %+v", len(skillMD.File.Targets), skillMD.File.Targets)
+	// 两个平面 × 六种宿主 = 12 个落点。
+	if len(skillMD.File.Targets) != 12 {
+		t.Fatalf("skill 落点数应为 12，实际 %d: %+v", len(skillMD.File.Targets), skillMD.File.Targets)
 	}
 	var projectTargets int
 	for _, tg := range skillMD.File.Targets {
@@ -173,8 +173,8 @@ items:
 			t.Fatalf("skill 落点路径应以 skills/demo-skill/ 开头: %q", tg.Path)
 		}
 	}
-	if projectTargets != 5 {
-		t.Fatalf("项目平面落点应为 5，实际 %d", projectTargets)
+	if projectTargets != 6 {
+		t.Fatalf("项目平面落点应为 6，实际 %d", projectTargets)
 	}
 
 	// rule 只声明了 user 平面，落点是 rules/style.mdc。
@@ -182,8 +182,8 @@ items:
 	if !ok {
 		t.Fatalf("缺少 rule 下发项")
 	}
-	if len(rule.File.Targets) != 5 {
-		t.Fatalf("rule 落点数应为 5，实际 %d", len(rule.File.Targets))
+	if len(rule.File.Targets) != 6 {
+		t.Fatalf("rule 落点数应为 6，实际 %d", len(rule.File.Targets))
 	}
 	if rule.File.Targets[0].Path != DirRules+"/style.mdc" {
 		t.Fatalf("rule 落点路径错误: %q", rule.File.Targets[0].Path)

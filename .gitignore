@@ -65,6 +65,8 @@ client/src-tauri/resources/updater/*
 .cursor/mcp.json
 .cursor/skills/
 .codebuddy/skills/
+.agents/mcp_config.json
+.agents/skills/
 .with/
 
 # Go 构建/模块缓存（scripts/goenv.sh 把它们收进项目内）

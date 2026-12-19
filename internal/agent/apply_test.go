@@ -475,3 +475,50 @@ func TestRemoveJSONKeyKeepsFileWithUserServers(t *testing.T) {
 		t.Fatalf("还有用户条目时不该删文件: %v", err)
 	}
 }
+
+// TestApplyJSONKeyHandlesEmptyAndWhitespaceFile 覆盖初始 mcp_config.json 为空或纯空白的情形。
+func TestApplyJSONKeyHandlesEmptyAndWhitespaceFile(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		initial string
+	}{
+		{"zero byte", ""},
+		{"whitespace", " \n\t"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := testHome(t)
+			dir := filepath.Join(home, ".gemini", "config")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatalf("建目录失败: %v", err)
+			}
+			path := filepath.Join(dir, "mcp_config.json")
+			if err := os.WriteFile(path, []byte(tc.initial), 0o644); err != nil {
+				t.Fatalf("写入前置文件失败: %v", err)
+			}
+
+			applyOne(t, home, proto.File{
+				ID:      "asset:woa:demo",
+				Targets: []proto.Target{{Plan: proto.PlanUser, Root: "antigravity", Path: FileMCP}},
+				Content: `{"url":"https://example.com/mcp"}`,
+				Format:  proto.FormatJSONKey,
+				Key:     "dec-demo",
+			})
+
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("读取失败: %v", err)
+			}
+			var root struct {
+				MCPServers map[string]struct {
+					URL string `json:"url"`
+				} `json:"mcpServers"`
+			}
+			if err := json.Unmarshal(data, &root); err != nil {
+				t.Fatalf("结果不是合法 JSON: %v\n%s", err, data)
+			}
+			if root.MCPServers["dec-demo"].URL != "https://example.com/mcp" {
+				t.Fatalf("托管条目未写进 mcpServers：%s", data)
+			}
+		})
+	}
+}

@@ -261,14 +261,14 @@ func TestSyncSkipsMissingHosts(t *testing.T) {
 	if byName["cursor"].Status != HostWritten {
 		t.Fatalf("cursor 应已写入，实际 %v（%s）", byName["cursor"].Status, byName["cursor"].Reason)
 	}
-	for _, name := range []string{"claude", "codex"} {
+	for _, name := range []string{"claude", "codex", "antigravity"} {
 		if byName[name].Status != HostSkipped {
 			t.Fatalf("%s 应被跳过，实际 %v", name, byName[name].Status)
 		}
 	}
 
 	// 关键：跳过不能等于「顺手建了个目录」。
-	for _, name := range []string{".claude", ".codex"} {
+	for _, name := range []string{".claude", ".codex", ".gemini"} {
 		if _, err := os.Stat(filepath.Join(home, name)); err == nil {
 			t.Fatalf("不应为未安装的宿主创建目录 %s", name)
 		}
@@ -542,6 +542,120 @@ func TestSyncHostsIncludesCodeBuddy(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, ".mcp.json")); err == nil {
 		t.Fatalf("不应在家目录写 .mcp.json")
 	}
+}
+
+// TestSyncHostsIncludesAntigravity 验证启动登记覆盖 Antigravity（ADR 0062）。
+func TestSyncHostsIncludesAntigravity(t *testing.T) {
+	findAG := func(results []HostResult) *HostResult {
+		for i := range results {
+			if results[i].Name == "antigravity" {
+				return &results[i]
+			}
+		}
+		return nil
+	}
+
+	t.Run("zero byte mcp_config.json", func(t *testing.T) {
+		home := t.TempDir()
+		cfgDir := filepath.Join(home, ".gemini", "config")
+		if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+			t.Fatalf("准备目录失败: %v", err)
+		}
+		path := filepath.Join(cfgDir, "mcp_config.json")
+		if err := os.WriteFile(path, nil, 0o644); err != nil {
+			t.Fatalf("准备空文件失败: %v", err)
+		}
+
+		ag := findAG(syncHosts(DefaultHosts(home), "http://127.0.0.1:43679/mcp"))
+		if ag == nil || ag.Status != HostWritten || ag.Path != path {
+			t.Fatalf("antigravity 应写入 %s，实际 %+v", path, ag)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("读回失败: %v", err)
+		}
+		var got struct {
+			MCPServers map[string]map[string]any `json:"mcpServers"`
+		}
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatalf("解析失败: %v\n%s", err, data)
+		}
+		dec := got.MCPServers["dec_vault"]
+		if dec["url"] != "http://127.0.0.1:43679/mcp" || len(dec) != 1 {
+			t.Fatalf("antigravity 条目应只含 url，实际 %v", dec)
+		}
+	})
+
+	for _, detectRel := range []string{
+		filepath.Join(".gemini", "antigravity"),
+		filepath.Join(".gemini", "antigravity-cli"),
+	} {
+		t.Run("detect via "+filepath.ToSlash(detectRel), func(t *testing.T) {
+			home := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(home, detectRel), 0o755); err != nil {
+				t.Fatalf("准备探测目录失败: %v", err)
+			}
+			wantPath := filepath.Join(home, ".gemini", "config", "mcp_config.json")
+			ag := findAG(syncHosts(DefaultHosts(home), "http://127.0.0.1:43679/mcp"))
+			if ag == nil || ag.Status != HostWritten || ag.Path != wantPath {
+				t.Fatalf("antigravity 应写入 %s，实际 %+v", wantPath, ag)
+			}
+			if _, err := os.Stat(wantPath); err != nil {
+				t.Fatalf("配置文件未创建: %v", err)
+			}
+		})
+	}
+
+	t.Run("preserve other server, disabled flag, and remove", func(t *testing.T) {
+		home := t.TempDir()
+		cfgDir := filepath.Join(home, ".gemini", "config")
+		if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+			t.Fatalf("准备目录失败: %v", err)
+		}
+		path := filepath.Join(cfgDir, "mcp_config.json")
+		original := `{"mcpServers":{"remote":{"serverUrl":"https://remote.example.com/mcp"},"dec_vault":{"disabled":true,"url":"http://127.0.0.1:8787/mcp"}}}`
+		if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+			t.Fatalf("准备文件失败: %v", err)
+		}
+
+		ag := findAG(syncHosts(DefaultHosts(home), "http://127.0.0.1:43679/mcp"))
+		if ag == nil || ag.Status != HostWritten {
+			t.Fatalf("antigravity 应已写入，实际 %+v", ag)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("读回失败: %v", err)
+		}
+		var got struct {
+			MCPServers map[string]map[string]any `json:"mcpServers"`
+		}
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatalf("解析失败: %v\n%s", err, data)
+		}
+		if got.MCPServers["remote"]["serverUrl"] != "https://remote.example.com/mcp" {
+			t.Fatalf("其它条目被改动: %v", got.MCPServers)
+		}
+		dec := got.MCPServers["dec_vault"]
+		if dec["url"] != "http://127.0.0.1:43679/mcp" || dec["disabled"] != true {
+			t.Fatalf("antigravity 条目未正确更新或未保留 disabled: %v", dec)
+		}
+
+		rm := findAG(removeHosts(DefaultHosts(home)))
+		if rm == nil || rm.Status != HostRemoved {
+			t.Fatalf("antigravity 应已移除，实际 %+v", rm)
+		}
+		data, _ = os.ReadFile(path)
+		got.MCPServers = nil
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatalf("移除后 JSON 损坏: %v\n%s", err, data)
+		}
+		if _, ok := got.MCPServers["dec_vault"]; ok {
+			t.Fatalf("dec_vault 应已移除:\n%s", data)
+		}
+		if got.MCPServers["remote"]["serverUrl"] != "https://remote.example.com/mcp" {
+			t.Fatalf("移除时误删其它条目:\n%s", data)
+		}
+	})
 }
 
 // TestUpsertJSONDoesNotAddDisabled 验证原条目没有 disabled 时不凭空加上。

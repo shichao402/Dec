@@ -101,7 +101,9 @@ curl -s http://127.0.0.1:43679/api/status
 
 | 宿主 | 配置文件 |
 |---|---|
+| Antigravity | `~/.gemini/config/mcp_config.json` |
 | Claude Code | `~/.claude.json` |
+| CodeBuddy | `~/.codebuddy/mcp.json` |
 | Codex | `~/.codex/config.toml` |
 | Cursor | `~/.cursor/mcp.json` |
 | With | `~/.bg-agent/config-with-app/mcp_config.json` |
@@ -115,7 +117,7 @@ curl -s http://127.0.0.1:43679/api/status
 
 ### 内置 IDE 清单
 
-管理面「设置 → 内置支持的 IDE」列出 Claude Code、CodeBuddy、Codex、Cursor 和 With。清单随代理版本发布，只读，不是本机安装探测结果，不能按设备或项目增删宿主。Bundle 条目仍可通过 manifest 的 `host` 限定分发目标；这不改变 Dec 内置支持的 IDE。
+管理面「设置 → 内置支持的 IDE」列出 Antigravity、Claude Code、CodeBuddy、Codex、Cursor 和 With。清单随代理版本发布，只读，不是本机安装探测结果，不能按设备或项目增删宿主。Bundle 条目仍可通过 manifest 的 `host` 限定分发目标；这不改变 Dec 内置支持的 IDE。
 
 ### With 桌面版：用户级与工程级
 
@@ -147,6 +149,20 @@ With 的用户级 Streamable HTTP MCP 示例。使用 With 的配置界面添加
 ```
 
 依据：[With 桌面版 FAQ](https://iwiki.woa.com/p/4031123450)、[With 团队规则（AGENTS.md）](https://iwiki.woa.com/p/4020948061)、[With 桌面版技能与 MCP](https://iwiki.woa.com/p/4020590644)。
+
+### Antigravity：用户级与工程级
+
+Antigravity（App、IDE 与 CLI）三端共用同一套全局与项目落点：
+
+| 能力 | 用户级 | 工程级 |
+|---|---|---|
+| Skill | `~/.gemini/config/skills/<name>/SKILL.md`（优先级高于 `~/.agents/skills/`） | `<项目根>/.agents/skills/<name>/SKILL.md` |
+| MCP | `~/.gemini/config/mcp_config.json`，条目位于 `mcpServers` | `<项目根>/.agents/mcp_config.json`（Restricted Mode 下需先信任工作区） |
+| Rules | `~/.gemini/config/rules/*.md` | `<项目根>/.agents/rules/*.md` |
+
+代理启动登记的 `dec_vault` 条目只写 `url`（Streamable HTTP 原生接受 `url`，也兼容 `serverUrl`），并保留用户在宿主里设置的 `disabled` 开关；探测目录为 `~/.gemini/config`、`~/.gemini/antigravity`、`~/.gemini/antigravity-cli`（任一存在即视为已安装，不探测 `~/.gemini` 以免误判旧 Gemini CLI）。
+
+**Rules 透传边界（ADR 0062）**：Dec 对规则文件原样透传，不做按宿主格式转换。Antigravity `rules/` 只扫描一级 `.md` 文件，且要求每份文件以合法 YAML frontmatter 声明 `trigger`（`always_on` / `model_decision` / `glob` / `manual`）；`.mdc` 文件或缺少 `trigger` 的 `.md` 文件会被 Antigravity 静默丢弃。需要在 Antigravity 生效的规则应直接写成 `.md` 并带 `trigger`。
 
 ### 排查命令
 

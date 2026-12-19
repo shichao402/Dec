@@ -12,7 +12,7 @@ import (
 
 // 本机 Agent 宿主的 MCP 自动接入（需求 2）。
 //
-// 目标只有一件事：让 Claude、Codex、Cursor、With、CodeBuddy 打开就能用上 Dec，不用用户自己
+// 目标只有一件事：让 Claude、Codex、Cursor、With、CodeBuddy、Antigravity 打开就能用上 Dec，不用用户自己
 // 记端口、改配置。因此代理每次启动都把自己写成 `dec` 这一条 MCP 服务器，
 // 端口变了下一轮同步就更新（需求 2.4）。
 //
@@ -51,10 +51,31 @@ type Host struct {
 	Name string
 	// Dir 是宿主的用户级配置目录。它不存在就跳过这个宿主。
 	Dir string
+	// DetectDirs 可选：多候选探测目录，任一存在即视为已安装；为空时回退到 Dir。
+	DetectDirs []string
 	// Path 是真正要读写的配置文件。
 	Path string
 	// Format 是配置文件格式。
 	Format hostFormat
+}
+
+func (h Host) installed() bool {
+	if len(h.DetectDirs) > 0 {
+		for _, d := range h.DetectDirs {
+			if dirExists(d) {
+				return true
+			}
+		}
+		return false
+	}
+	return dirExists(h.Dir)
+}
+
+func (h Host) missingDirReason() string {
+	if len(h.DetectDirs) > 0 {
+		return fmt.Sprintf("配置目录不存在：%s", strings.Join(h.DetectDirs, "、"))
+	}
+	return fmt.Sprintf("配置目录不存在：%s", h.Dir)
 }
 
 // HostStatus 是一次同步的结果。
@@ -122,6 +143,19 @@ func DefaultHosts(home string) []Host {
 			Path:   filepath.Join(home, ".codebuddy", "mcp.json"),
 			Format: formatJSON,
 		},
+		{
+			// Antigravity（App / IDE / CLI）统一读 ~/.gemini/config/mcp_config.json。
+			// 三端数据/配置目录任一存在即视为已安装；不探测 ~/.gemini 以免误判旧 Gemini CLI。
+			Name: "antigravity",
+			Dir:  filepath.Join(home, ".gemini", "config"),
+			DetectDirs: []string{
+				filepath.Join(home, ".gemini", "config"),
+				filepath.Join(home, ".gemini", "antigravity"),
+				filepath.Join(home, ".gemini", "antigravity-cli"),
+			},
+			Path:   filepath.Join(home, ".gemini", "config", "mcp_config.json"),
+			Format: formatJSON,
+		},
 	}
 }
 
@@ -135,9 +169,9 @@ func syncHosts(hosts []Host, url string) []HostResult {
 	out := make([]HostResult, 0, len(hosts))
 	for _, h := range hosts {
 		res := HostResult{Name: h.Name, Path: h.Path}
-		if !dirExists(h.Dir) {
+		if !h.installed() {
 			res.Status = HostSkipped
-			res.Reason = fmt.Sprintf("配置目录不存在：%s", h.Dir)
+			res.Reason = h.missingDirReason()
 			out = append(out, res)
 			continue
 		}
@@ -168,9 +202,9 @@ func removeHosts(hosts []Host) []HostResult {
 	out := make([]HostResult, 0, len(hosts))
 	for _, h := range hosts {
 		res := HostResult{Name: h.Name, Path: h.Path}
-		if !dirExists(h.Dir) {
+		if !h.installed() {
 			res.Status = HostSkipped
-			res.Reason = fmt.Sprintf("配置目录不存在：%s", h.Dir)
+			res.Reason = h.missingDirReason()
 			out = append(out, res)
 			continue
 		}
@@ -206,9 +240,9 @@ func inspectHosts(hosts []Host) []HostResult {
 	out := make([]HostResult, 0, len(hosts))
 	for _, h := range hosts {
 		res := HostResult{Name: h.Name, Path: h.Path}
-		if !dirExists(h.Dir) {
+		if !h.installed() {
 			res.Status = HostSkipped
-			res.Reason = fmt.Sprintf("配置目录不存在：%s", h.Dir)
+			res.Reason = h.missingDirReason()
 			out = append(out, res)
 			continue
 		}
@@ -512,7 +546,7 @@ func tomlSectionBody(data []byte, name string) string {
 
 // entryFor 返回某个宿主的 `dec_vault` 条目内容。
 //
-// Claude 需要显式声明 type=http 才知道这是 HTTP 传输；Cursor 用 url 即可，
+// Claude 需要显式声明 type=http 才知道这是 HTTP 传输；Cursor 与 Antigravity 用 url 即可，
 // 多写一个它不认识的字段只会在它自己的 UI 里显示成未知配置。
 func entryFor(hostName, url string) map[string]any {
 	entry := map[string]any{"url": url}
