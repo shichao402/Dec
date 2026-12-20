@@ -64,10 +64,9 @@ func (c *context) wipe() {
 	c.secrets = nil
 }
 
-// render 渲染一份原始内容，返回渲染结果与是否含密钥。
-func (c *context) render(raw []byte) ([]byte, bool, error) {
-	// 先处理设备变量：即使内容里没有密钥，变量也要替换。
-	out := deviceVarRe.ReplaceAllFunc(raw, func(m []byte) []byte {
+// renderDeviceVars 仅替换不含敏感信息的 {{device.*}} 设备变量。
+func (c *context) renderDeviceVars(raw []byte) []byte {
+	return deviceVarRe.ReplaceAllFunc(raw, func(m []byte) []byte {
 		sub := deviceVarRe.FindSubmatch(m)
 		if len(sub) < 2 {
 			return m
@@ -77,6 +76,12 @@ func (c *context) render(raw []byte) ([]byte, bool, error) {
 		}
 		return m
 	})
+}
+
+// render 渲染一份原始内容，返回渲染结果与是否含密钥。
+func (c *context) render(raw []byte) ([]byte, bool, error) {
+	// 先处理设备变量：即使内容里没有密钥，变量也要替换。
+	out := c.renderDeviceVars(raw)
 
 	refs := assets.ExtractSecretRefs(out)
 	if len(refs) == 0 {

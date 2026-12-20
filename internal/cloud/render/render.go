@@ -274,7 +274,11 @@ func (r *Renderer) renderDevice(dev ssot.Device) (*Rendered, error) {
 				rendered, hasSecret := p.raw, false
 				var err error
 				if manifest.Mirror == nil {
-					rendered, hasSecret, err = ctx.render(p.raw)
+					if item.Kind.AllowsSecretInline() {
+						rendered, hasSecret, err = ctx.render(p.raw)
+					} else {
+						rendered = ctx.renderDeviceVars(p.raw)
+					}
 				}
 				if err != nil {
 					// 需求 4.5：密钥解密失败时保留上一次成功的结果，不用空值渲染。

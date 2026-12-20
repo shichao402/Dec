@@ -107,6 +107,18 @@ func (k AssetKind) Valid() bool {
 	return false
 }
 
+// AllowsSecretInline 报告该资产类型在渲染时是否允许展开 {{secret:...}} 密钥占位符。
+//
+// skill 与 rule 是面向人与 LLM 的提示词/文档，绝不能把真实密钥明文渲染进去，
+// 否则文档示例一旦写到密钥占位语法就会静默泄露到各 IDE 目录与模型上下文。
+func (k AssetKind) AllowsSecretInline() bool {
+	switch k {
+	case KindEnv, KindMCP, KindFile:
+		return true
+	}
+	return false
+}
+
 // BundleManifest 是 assets/<bundle>/manifest.yaml 的结构。
 type BundleManifest struct {
 	// Name 必须与所在目录名一致。

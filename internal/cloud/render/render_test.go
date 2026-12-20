@@ -1195,3 +1195,54 @@ func TestAddOverridesEmptyHashSameRoundDeduplicated(t *testing.T) {
 		t.Fatalf("同一轮对账内的重复判断应被去重，实际 %d 条", len(got))
 	}
 }
+
+// TestRenderSkillAndRuleDoNotInlineSecrets 确保 skill 与 rule 绝不展开 {{secret:...}}，
+// 同时仍能展开无敏感信息的 {{device.name}}。
+func TestRenderSkillAndRuleDoNotInlineSecrets(t *testing.T) {
+	f := newFixture(t)
+	const secretVal = "SUPER_SECRET_VALUE"
+	f.putSecret(t, "api-token", secretVal)
+	body := "---\nname: doc\ndescription: demo doc\n---\ntoken={{secret:api-token}} dev={{device.name}}\n"
+	f.writeBundle(t, "docs", []assets.AssetFile{
+		{Path: "skills/doc/SKILL.md", Content: []byte(body)},
+		{Path: "rules/guide.md", Content: []byte(body)},
+	}, `name: docs
+items:
+  - kind: skill
+    path: skills/doc
+    name: doc
+    planes: [user]
+  - kind: rule
+    path: rules/guide.md
+    name: guide
+    planes: [user]
+`)
+	d := dev("dev-1", "docs")
+	d.Name = "laptop"
+	f.registerDevice(t, d)
+
+	out, err := f.render.RenderDevice(d)
+	if err != nil {
+		t.Fatalf("RenderDevice: %v", err)
+	}
+	if len(out.Alerts) != 0 {
+		t.Fatalf("不应有告警: %+v", out.Alerts)
+	}
+	if len(out.Files) != 2 {
+		t.Fatalf("期望 2 条渲染结果，实际 %d", len(out.Files))
+	}
+	for _, rf := range out.Files {
+		if rf.File.Secret {
+			t.Errorf("%s 不应标记为 Secret", rf.File.ID)
+		}
+		if strings.Contains(rf.File.Content, secretVal) {
+			t.Errorf("%s 泄露了密钥明文: %q", rf.File.ID, rf.File.Content)
+		}
+		if !strings.Contains(rf.File.Content, "{{secret:api-token}}") {
+			t.Errorf("%s 应原样保留 {{secret:api-token}} 占位符: %q", rf.File.ID, rf.File.Content)
+		}
+		if !strings.Contains(rf.File.Content, "dev=laptop") {
+			t.Errorf("%s 应继续展开 {{device.name}}: %q", rf.File.ID, rf.File.Content)
+		}
+	}
+}
