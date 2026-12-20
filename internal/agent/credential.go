@@ -16,22 +16,25 @@ import (
 // 白名单仍然写死：
 //
 //	ssh      仅用户平面，基准 ~/.ssh，路径只能是 dec_<名字>[.pub]、config.d/dec.conf、config
+//	files    仅用户平面，基准 ~/.dec/files，任意深度但不得越界或穿越符号链接
 //	secrets  仅项目平面，基准 <项目>/.secrets，任意深度但不得越界
 const (
 	// sshDir 是 SSH 根的用户级目录。
 	sshDir = ".ssh"
+	// userFilesRel 是 files 根的用户级目录（相对用户目录）。
+	userFilesRel = ".dec/files"
 	// secretsDir 是 secrets 根的项目级目录。
 	secretsDir = ".secrets"
 )
 
-// CredentialRoots 返回代理支持的凭据根，随对账请求上报（需求 4.5）。
+// CredentialRoots 返回代理支持的凭据/受控文件根，随对账请求上报（需求 4.5）。
 func CredentialRoots() []string {
-	return []string{proto.RootSecrets, proto.RootSSH}
+	return []string{proto.RootFiles, proto.RootSecrets, proto.RootSSH}
 }
 
-// isCredentialRoot 报告 root 是否是凭据根。
+// isCredentialRoot 报告 root 是否是凭据/受控文件根。
 func isCredentialRoot(root string) bool {
-	return root == proto.RootSSH || root == proto.RootSecrets
+	return root == proto.RootSSH || root == proto.RootFiles || root == proto.RootSecrets
 }
 
 // resolveCredential 展开凭据根的落点。调用方已确认 root 是凭据根。
@@ -50,6 +53,24 @@ func (r *Resolver) resolveCredential(t proto.Target) (string, error) {
 		base := filepath.Join(r.home, sshDir)
 		full := filepath.Join(base, filepath.FromSlash(t.Path))
 		if err := ensureWithin(base, full); err != nil {
+			return "", err
+		}
+		return full, nil
+
+	case proto.RootFiles:
+		if t.Plan != proto.PlanUser {
+			return "", fmt.Errorf("%w: files 根只支持用户平面", ErrNotAllowed)
+		}
+		rel, ok := cleanRel(t.Path)
+		if !ok || filepath.IsAbs(t.Path) || !proto.ValidFilesPath(rel) {
+			return "", fmt.Errorf("%w: files 根不接受路径 %q", ErrNotAllowed, t.Path)
+		}
+		base := filepath.Join(r.home, filepath.FromSlash(userFilesRel))
+		full := filepath.Join(base, filepath.FromSlash(rel))
+		if err := ensureWithin(base, full); err != nil {
+			return "", err
+		}
+		if err := ensureNoSymlinkUnder(base, rel); err != nil {
 			return "", err
 		}
 		return full, nil
@@ -94,6 +115,8 @@ const (
 	credSSHPublic
 	// credSSHConfig 是 ~/.ssh/config 托管块。
 	credSSHConfig
+	// credUserFile 是 ~/.dec/files 下的受控文件。
+	credUserFile
 	// credProjectSecret 是 <项目>/.secrets 下的文件。
 	credProjectSecret
 )
@@ -110,6 +133,8 @@ func classifyTarget(t proto.Target) credentialKind {
 		default:
 			return credSSHPublic
 		}
+	case proto.RootFiles:
+		return credUserFile
 	case proto.RootSecrets:
 		return credProjectSecret
 	}
@@ -140,6 +165,10 @@ func (r *Resolver) classifyAbsolute(full string) credentialKind {
 		default:
 			return credSSHPublic
 		}
+	}
+	userFilesBase := filepath.Join(r.home, filepath.FromSlash(userFilesRel))
+	if isWithin(userFilesBase, full) && full != filepath.Clean(userFilesBase) {
+		return credUserFile
 	}
 	for _, root := range r.projects {
 		base := filepath.Join(root, secretsDir)

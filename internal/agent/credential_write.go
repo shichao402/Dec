@@ -107,6 +107,37 @@ func (w *Writer) writeCredential(full string, kind credentialKind, f proto.File,
 		}
 		return hashOf([]byte(f.Content)), notes, nil
 
+	case credUserFile:
+		// 声明了 mode 就按声明走，未声明默认 0644；含密钥的一律 0600，声明更宽也不放开。
+		mode := os.FileMode(0o644)
+		if f.Mode != 0 {
+			mode = os.FileMode(f.Mode).Perm()
+		}
+		if f.Secret {
+			mode = 0o600
+		}
+		ownerOnly := mode&0o077 == 0
+		base := filepath.Join(w.home, filepath.FromSlash(userFilesRel))
+		if err := ensureDir(base, 0o700); err != nil {
+			return "", nil, err
+		}
+		if err := ensureDir(filepath.Dir(full), 0o700); err != nil {
+			return "", nil, err
+		}
+		notes, err := w.adoptNotes(full, kind, f, f.Content)
+		if err != nil {
+			return "", nil, err
+		}
+		if err := writeFileAtomic(full, []byte(f.Content), mode); err != nil {
+			return "", notes, err
+		}
+		if ownerOnly {
+			if err := restrictToOwner(full); err != nil {
+				return "", notes, fmt.Errorf("收紧 %q 的权限失败: %w", full, err)
+			}
+		}
+		return hashOf([]byte(f.Content)), notes, nil
+
 	case credProjectSecret:
 		tracked, err := trackedByGit(projectRoot, full)
 		if err != nil {
@@ -476,6 +507,48 @@ func readOffsetVarint(b []byte) (int, int) {
 		val = ((val + 1) << 7) | int(c&0x7f)
 	}
 	return val, i
+}
+
+// ensureNoSymlinkUnder 确认 rel 在 base 之下的每一段路径都不是符号链接。
+//
+// 只检查 base 之下（不检查 base 本身及祖先），避免误拒 macOS /var -> /private/var
+// 之类的系统目录软链；~/.dec/files 由 Dec 独占，内部不允许通过软链逃逸写入。
+func ensureNoSymlinkUnder(base, rel string) error {
+	cur := base
+	for _, seg := range strings.Split(rel, "/") {
+		cur = filepath.Join(cur, seg)
+		info, err := os.Lstat(cur)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || isProjectReparse(info) {
+			return fmt.Errorf("%w: 路径 %q 经过符号链接，拒绝写入", ErrNotAllowed, cur)
+		}
+	}
+	return nil
+}
+
+// removeEmptyUserFilesParents 删除 ~/.dec/files 下因删除文件而变空的子目录，
+// 最多删到 ~/.dec/files 为止，根目录本身保留。
+func removeEmptyUserFilesParents(home, full string) {
+	base := filepath.Clean(filepath.Join(home, filepath.FromSlash(userFilesRel)))
+	dir := filepath.Dir(filepath.Clean(full))
+	for i := 0; i < 32; i++ {
+		if dir == base || !isWithin(base, dir) {
+			return
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) > 0 {
+			return
+		}
+		if err := os.Remove(dir); err != nil {
+			return
+		}
+		dir = filepath.Dir(dir)
+	}
 }
 
 // removeEmptySecretsParents 删除 .secrets 下因删除文件而变空的子目录，

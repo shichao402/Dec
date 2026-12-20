@@ -54,9 +54,9 @@ func firstSlotConflict(seen map[string]string, pf proto.File) string {
 	return ""
 }
 
-// isCredentialRoot 报告落点根是否是凭据根。
+// isCredentialRoot 报告落点根是否是凭据/受控文件根。
 func isCredentialRoot(root string) bool {
-	return root == proto.RootSSH || root == proto.RootSecrets
+	return root == proto.RootSSH || root == proto.RootFiles || root == proto.RootSecrets
 }
 
 // credentialRootsOf 返回下发描述用到的凭据根。
@@ -177,6 +177,8 @@ func slotPaths(f proto.File) []string {
 		switch t.Root {
 		case proto.RootSSH:
 			out = append(out, "~/.ssh/"+t.Path)
+		case proto.RootFiles:
+			out = append(out, "~/.dec/files/"+t.Path)
 		case proto.RootSecrets:
 			out = append(out, "<"+t.ProjectID+">/.secrets/"+t.Path)
 		}
@@ -184,7 +186,7 @@ func slotPaths(f proto.File) []string {
 	return out
 }
 
-// CredentialStatus 列出 ssh、secrets 两个根下每个条目在设备上的落点状态（需求 8.2）。
+// CredentialStatus 列出 ssh、files、secrets 三个根下每个条目在设备上的落点状态（需求 8.2）。
 //
 // want 必须是按设备上报的落点根过滤后的结果（RenderReported），
 // 这样版本过低的条目以告警形式出现，能如实标成 too_old。

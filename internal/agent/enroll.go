@@ -407,6 +407,10 @@ func (w *Writer) removeByPaths(e proto.ManifestEntry) error {
 		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 			return err
 		}
+		if w.resolver != nil && w.resolver.classifyAbsolute(p) == credUserFile {
+			removeEmptyUserFilesParents(w.home, p)
+			continue
+		}
 		if strings.Contains(filepath.ToSlash(p), "/"+secretsDir+"/") {
 			removeEmptySecretsParents(p)
 			continue

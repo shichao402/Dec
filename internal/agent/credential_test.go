@@ -19,6 +19,10 @@ func sshTarget(path string) proto.Target {
 	return proto.Target{Plan: proto.PlanUser, Root: proto.RootSSH, Path: path}
 }
 
+func userFileTarget(path string) proto.Target {
+	return proto.Target{Plan: proto.PlanUser, Root: proto.RootFiles, Path: path}
+}
+
 func secretTarget(path string) proto.Target {
 	return proto.Target{Plan: proto.PlanProject, ProjectID: "p1", Root: proto.RootSecrets, Path: path}
 }
@@ -49,6 +53,7 @@ func TestResolveCredentialRootsRejectWrongPlane(t *testing.T) {
 	_ = home
 	cases := []proto.Target{
 		{Plan: proto.PlanProject, ProjectID: "p1", Root: proto.RootSSH, Path: "dec_a"},
+		{Plan: proto.PlanProject, ProjectID: "p1", Root: proto.RootFiles, Path: "clash/a.yaml"},
 		{Plan: proto.PlanUser, Root: proto.RootSecrets, Path: "a.json"},
 	}
 	for _, c := range cases {
@@ -570,6 +575,86 @@ func TestRemoveAbsoluteSSHConfigBlock(t *testing.T) {
 	}
 }
 
+func TestResolveUserFilesPathAndSymlinkGuard(t *testing.T) {
+	home, _, w := credEnv(t)
+	got, err := w.resolver.Resolve(userFileTarget("clash/clash-firoyang.yaml"))
+	want := filepath.Join(home, ".dec", "files", "clash", "clash-firoyang.yaml")
+	if err != nil || got != want {
+		t.Fatalf("got=%q err=%v，期望 %q", got, err, want)
+	}
+	for _, rel := range []string{"", ".", "..", "../x", "a/../../x", "/etc/passwd", `clash\a.yaml`, "C:a.yaml"} {
+		if _, err := w.resolver.Resolve(userFileTarget(rel)); !errors.Is(err, ErrNotAllowed) {
+			t.Errorf("%q 应被拒绝，实际 err=%v", rel, err)
+		}
+	}
+	outside := t.TempDir()
+	base := filepath.Join(home, ".dec", "files")
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "escape")
+	if err := os.Symlink(outside, link); err == nil {
+		if _, err := w.resolver.Resolve(userFileTarget("escape/x.yaml")); !errors.Is(err, ErrNotAllowed) {
+			t.Fatalf("符号链接目录穿越应被拒绝，实际 err=%v", err)
+		}
+	}
+}
+
+func TestApplyAndRemoveUserFiles(t *testing.T) {
+	home, _, w := credEnv(t)
+	secretTarget := userFileTarget("clash/clash-firoyang.yaml")
+	res, err := w.Apply(proto.File{
+		ID:      "asset:clash:main",
+		Targets: []proto.Target{secretTarget},
+		Content: "secret: val\n",
+		Secret:  true,
+		Mode:    0o644, // 含密钥必须强制收紧到 0600
+		Format:  proto.FormatWhole,
+	})
+	if err != nil {
+		t.Fatalf("Apply secret user file: %v", err)
+	}
+	full := res.Paths[0]
+	wantFull := filepath.Join(home, ".dec", "files", "clash", "clash-firoyang.yaml")
+	if full != wantFull {
+		t.Fatalf("落点错误: got=%q want=%q", full, wantFull)
+	}
+	if runtime.GOOS != "windows" && mode(t, full) != 0o600 {
+		t.Fatalf("含密钥文件应强制 0600，实际 %o", mode(t, full))
+	}
+	if h, err := HashFile(full, proto.FormatWhole, ""); err != nil || h != res.Hash {
+		t.Fatalf("哈希不一致: apply=%s read=%s err=%v", res.Hash, h, err)
+	}
+
+	pubTarget := userFileTarget("notes/readme.txt")
+	pubRes, err := w.Apply(proto.File{
+		ID:      "asset:notes:readme",
+		Targets: []proto.Target{pubTarget},
+		Content: "hello\n",
+		Secret:  false,
+		Format:  proto.FormatWhole,
+	})
+	if err != nil {
+		t.Fatalf("Apply non-secret user file: %v", err)
+	}
+	if runtime.GOOS != "windows" && mode(t, pubRes.Paths[0]) != 0o644 {
+		t.Fatalf("非密钥未指定 mode 应为 0644，实际 %o", mode(t, pubRes.Paths[0]))
+	}
+
+	if _, err := w.Remove(absDelete("asset:clash:main", full, proto.FormatWhole)); err != nil {
+		t.Fatalf("Remove user file: %v", err)
+	}
+	if _, err := os.Stat(full); !os.IsNotExist(err) {
+		t.Fatalf("文件应被删除")
+	}
+	if _, err := os.Stat(filepath.Dir(full)); !os.IsNotExist(err) {
+		t.Fatalf("变空的子目录应被清掉")
+	}
+	if _, err := os.Stat(filepath.Join(home, ".dec", "files")); err != nil {
+		t.Fatalf("~/.dec/files 根目录应保留: %v", err)
+	}
+}
+
 func TestClassifyAbsolute(t *testing.T) {
 	home, project, w := credEnv(t)
 	r := w.resolver
@@ -580,6 +665,9 @@ func TestClassifyAbsolute(t *testing.T) {
 		filepath.Join(home, ".ssh", "config.d", "dec.conf"):        credSSHPublic,
 		filepath.Join(home, ".ssh", "known_hosts"):                 credNone,
 		filepath.Join(home, ".ssh"):                                credNone,
+		filepath.Join(home, ".dec", "files", "clash", "a.yaml"):    credUserFile,
+		filepath.Join(home, ".dec", "files"):                       credNone,
+		filepath.Join(home, ".dec", "env", "a.env"):                credNone,
 		filepath.Join(project, ".secrets", "a", "b.json"):          credProjectSecret,
 		filepath.Join(project, ".secrets"):                         credNone,
 		filepath.Join(project, ".cursor", "rules", "x.mdc"):        credNone,

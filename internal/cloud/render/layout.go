@@ -83,7 +83,7 @@ func hostsFor(item ssot.ManifestItem) ([]string, error) {
 		// env 是 Dec 自有的文件，不跟随任何 IDE。
 		return []string{RootDec}, nil
 	case ssot.KindFile:
-		// file 落到固定的凭据根，宿主就是根本身（ssh / secrets）。
+		// file 落到固定的受控落点根，宿主就是根本身（ssh / files / secrets）。
 		return []string{item.Root}, nil
 	}
 

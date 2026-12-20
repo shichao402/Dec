@@ -11,17 +11,19 @@ import (
 	"github.com/shichao402/Dec/internal/proto"
 )
 
-var credRoots = []string{proto.RootSSH, proto.RootSecrets}
+var credRoots = []string{proto.RootSSH, proto.RootFiles, proto.RootSecrets}
 
-// seedCredBundle 写一个含私钥、公钥、config 托管块与项目 secret 的 bundle。
+// seedCredBundle 写一个含私钥、公钥、config 托管块、用户受控文件与项目 secret 的 bundle。
 func seedCredBundle(t *testing.T, f *fixture) {
 	t.Helper()
 	f.putSecret(t, "ssh-dec-github", "-----BEGIN OPENSSH PRIVATE KEY-----\r\nAAAA\r\n-----END OPENSSH PRIVATE KEY-----")
 	f.putSecret(t, "proj-env", "TOKEN=abc\n")
+	f.putSecret(t, "clash-pw", "s3cr3t")
 	seedLegacyBundle(t, f.store, "creds", []assets.AssetFile{
 		{Path: "ssh/dec_github", Content: []byte("{{secret:ssh-dec-github}}")},
 		{Path: "ssh/dec_github.pub", Content: []byte("ssh-ed25519 AAAA dec\n")},
 		{Path: "ssh/config", Content: []byte("Include config.d/dec.conf\r\n")},
+		{Path: "files/clash/clash-firoyang.yaml", Content: []byte("pw: {{secret:clash-pw}}\n")},
 		{Path: "proj/app.env", Content: []byte("{{secret:proj-env}}")},
 	}, `name: creds
 items:
@@ -45,6 +47,12 @@ items:
     root: ssh
     target: config
     format: managed_block
+  - kind: file
+    path: files/clash/clash-firoyang.yaml
+    name: clash-yaml
+    planes: [user]
+    root: files
+    target: clash/clash-firoyang.yaml
   - kind: file
     path: proj/app.env
     name: env
@@ -112,6 +120,14 @@ func TestRenderFileItems(t *testing.T) {
 	if len(env.Targets) != 1 || env.Targets[0].Plan != proto.PlanProject || env.Targets[0].ProjectID != "p1" {
 		t.Fatalf("项目 secret 落点错误: %+v", env.Targets)
 	}
+
+	uf := got["files/clash/clash-firoyang.yaml"]
+	if !uf.Secret || uf.Mode != 0o600 || uf.Content != "pw: s3cr3t\n" {
+		t.Fatalf("用户受控文件下发错误: %+v", uf)
+	}
+	if len(uf.Targets) != 1 || uf.Targets[0].Plan != proto.PlanUser || uf.Targets[0].Root != proto.RootFiles {
+		t.Fatalf("用户受控文件落点错误: %+v", uf.Targets)
+	}
 }
 
 func TestRenderFiltersUnsupportedRoots(t *testing.T) {
@@ -124,15 +140,18 @@ func TestRenderFiltersUnsupportedRoots(t *testing.T) {
 	if _, ok := byTarget(out)["secrets/app.env"]; ok {
 		t.Fatal("代理没上报 secrets 根时不应下发项目 secret")
 	}
-	if out.TooOld() != 1 {
-		t.Fatalf("应有 1 条版本过低告警，实际 %d: %+v", out.TooOld(), out.Alerts)
+	if _, ok := byTarget(out)["files/clash/clash-firoyang.yaml"]; ok {
+		t.Fatal("代理没上报 files 根时不应下发用户受控文件")
+	}
+	if out.TooOld() != 2 {
+		t.Fatalf("应有 2 条版本过低告警，实际 %d: %+v", out.TooOld(), out.Alerts)
 	}
 
 	old, err := f.render.RenderFor(dev("dev-1", "creds"), nil)
 	if err != nil {
 		t.Fatalf("RenderFor: %v", err)
 	}
-	if len(old.Files) != 0 || old.TooOld() != 4 {
+	if len(old.Files) != 0 || old.TooOld() != 5 {
 		t.Fatalf("老代理不应收到任何凭据条目: files=%d tooOld=%d", len(old.Files), old.TooOld())
 	}
 }
@@ -148,8 +167,8 @@ func TestSyncAdoptAndTooOldKeepsFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("首次 Sync: %v", err)
 	}
-	if first.Batch == nil || len(first.Batch.Files) != 4 {
-		t.Fatalf("首次应下发 4 条，实际 %+v", first.Batch)
+	if first.Batch == nil || len(first.Batch.Files) != 5 {
+		t.Fatalf("首次应下发 5 条，实际 %+v", first.Batch)
 	}
 	var acks []proto.AckResult
 	var manifest []proto.ManifestEntry
@@ -239,8 +258,11 @@ func TestCredentialStatus(t *testing.T) {
 			t.Fatal("状态里不应出现内容")
 		}
 	}
-	if len(slots) != 4 {
-		t.Fatalf("应有 4 条凭据落点，实际 %+v", slots)
+	if len(slots) != 5 {
+		t.Fatalf("应有 5 条凭据落点，实际 %+v", slots)
+	}
+	if _, ok := got["files:too_old"]; !ok {
+		t.Fatalf("未上报 files 根时应标为 too_old: %+v", got)
 	}
 	if s, ok := got["ssh:rejected"]; !ok || len([]rune(s.Reason)) > maxReasonLen+1 {
 		t.Fatalf("私钥应为被拒且原因被截断: %+v", s)

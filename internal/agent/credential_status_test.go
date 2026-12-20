@@ -34,6 +34,12 @@ func TestLocalCredentialStatus(t *testing.T) {
 	}
 	put(filepath.Join(project, ".secrets", "app.env"), "SECRET_VALUE\n", 0o600)
 
+	userFiles := filepath.Join(home, ".dec", "files", "clash")
+	if err := os.MkdirAll(userFiles, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	put(filepath.Join(userFiles, "clash-firoyang.yaml"), "proxies: []\n", 0o644)
+
 	slots, err := LocalCredentialStatus(home, []Project{{ID: "p1", Path: project}})
 	if err != nil {
 		t.Fatal(err)
@@ -68,5 +74,9 @@ func TestLocalCredentialStatus(t *testing.T) {
 	}
 	if _, ok := byPath[filepath.Join(project, ".secrets", "app.env")]; !ok {
 		t.Fatal("应列出项目 secret")
+	}
+	uf, ok := byPath[filepath.Join(userFiles, "clash-firoyang.yaml")]
+	if !ok || uf.Root != proto.RootFiles || len(uf.Issues) != 0 {
+		t.Fatalf("应列出 ~/.dec/files 下的受控文件且 0644 不误报: ok=%v slot=%+v", ok, uf)
 	}
 }

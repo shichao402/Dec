@@ -678,7 +678,7 @@ func cmdStatus(args []string) error {
 	return nil
 }
 
-// printCredentialStatus 打印 ssh、secrets 两个落点根的现场状态，不输出内容。
+// printCredentialStatus 打印 ssh、files、secrets 三个落点根的现场状态，不输出内容。
 func printCredentialStatus(projects []agent.Project) {
 	fmt.Printf("凭据落点根: %s\n", strings.Join(agent.CredentialRoots(), "、"))
 	home, err := os.UserHomeDir()

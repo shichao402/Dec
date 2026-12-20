@@ -27,6 +27,7 @@ func TestFileItemAcceptsValidSlots(t *testing.T) {
 		"ssh 公钥":     "    planes: [user]\n    root: ssh\n    target: dec_github.pub\n",
 		"ssh 片段":     "    planes: [user]\n    root: ssh\n    target: config.d/dec.conf\n    mode: 420\n",
 		"ssh config": "    planes: [user]\n    root: ssh\n    target: config\n    format: managed_block\n",
+		"用户受控文件":     "    planes: [user]\n    root: files\n    target: clash/clash-firoyang.yaml\n    mode: 384\n",
 		"项目 secret":  "    planes: [project]\n    root: secrets\n    target: prod/app.env\n",
 	}
 	for name, extra := range cases {
@@ -42,6 +43,12 @@ func TestFileItemRejectsInvalid(t *testing.T) {
 		"缺少根":              "    planes: [user]\n    target: dec_a.pub\n",
 		"未知根":              "    planes: [user]\n    root: home\n    target: dec_a.pub\n",
 		"ssh 用项目平面":        "    planes: [project]\n    root: ssh\n    target: dec_a.pub\n",
+		"files 用项目平面":      "    planes: [project]\n    root: files\n    target: clash/a.yaml\n",
+		"files 用托管块":       "    planes: [user]\n    root: files\n    target: clash/a.yaml\n    format: managed_block\n",
+		"files 越界":         "    planes: [user]\n    root: files\n    target: ../a.yaml\n",
+		"files 反斜杠":        "    planes: [user]\n    root: files\n    target: clash\\a.yaml\n",
+		"files 绝对路径":       "    planes: [user]\n    root: files\n    target: /etc/passwd\n",
+		"files 盘符":         "    planes: [user]\n    root: files\n    target: C:a.yaml\n",
 		"secrets 用用户平面":    "    planes: [user]\n    root: secrets\n    target: a.env\n",
 		"两个平面":             "    planes: [user, project]\n    root: ssh\n    target: dec_a.pub\n",
 		"ssh 非白名单":         "    planes: [user]\n    root: ssh\n    target: id_rsa\n",

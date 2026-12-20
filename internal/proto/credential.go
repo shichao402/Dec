@@ -8,14 +8,16 @@ import (
 
 // 凭据落点（.agent/credential-landing 需求 1–3）。
 //
-// 代理新增两个固定落点根：ssh（用户平面，~/.ssh）与 secrets（项目平面，
-// <项目>/.secrets）。这里放两侧共用的约定：路径规则、托管块标记、
-// 内容规范化。渲染端与代理端必须走同一套函数，否则就会重演 jsonnorm.go
+// 代理支持三个固定落点根：ssh（用户平面，~/.ssh）、files（用户平面，~/.dec/files）
+// 与 secrets（项目平面，<项目>/.secrets）。这里放两侧共用的约定：路径规则、
+// 托管块标记、内容规范化。渲染端与代理端必须走同一套函数，否则就会重演 jsonnorm.go
 // 里记录的那种「两边哈希口径不同、每轮都判漂移」的问题。
 
 const (
 	// RootSSH 是 SSH 凭据落点根，只支持用户平面。
 	RootSSH = "ssh"
+	// RootFiles 是用户级受控文件落点根（~/.dec/files），只支持用户平面。
+	RootFiles = "files"
 	// RootSecrets 是项目 secret 文件落点根，只支持项目平面。
 	RootSecrets = "secrets"
 
@@ -52,12 +54,12 @@ func ValidSSHPath(rel string) bool {
 // SecretsIgnoreName 是代理在 <项目>/.secrets 下自己维护的忽略文件，不接受下发。
 const SecretsIgnoreName = ".gitignore"
 
-// ValidSecretsPath 报告 rel 是否是 secrets 根允许的相对路径（需求 2.2）。
+// ValidFilesPath 报告 rel 是否是 files 根（~/.dec/files）允许的相对路径。
 //
 // 只接受已规范化的正斜杠相对路径：不能为空、不能是绝对路径、不能上跳、
-// 不能含反斜杠，也不能是代理维护的 .gitignore。
-func ValidSecretsPath(rel string) bool {
-	if rel == "" || rel == SecretsIgnoreName || strings.HasPrefix(rel, "/") || strings.Contains(rel, "\\") {
+// 不能含反斜杠或盘符。
+func ValidFilesPath(rel string) bool {
+	if rel == "" || strings.HasPrefix(rel, "/") || strings.Contains(rel, "\\") {
 		return false
 	}
 	if len(rel) >= 2 && rel[1] == ':' {
@@ -72,6 +74,17 @@ func ValidSecretsPath(rel string) bool {
 		}
 	}
 	return true
+}
+
+// ValidSecretsPath 报告 rel 是否是 secrets 根允许的相对路径（需求 2.2）。
+//
+// 只接受已规范化的正斜杠相对路径：不能为空、不能是绝对路径、不能上跳、
+// 不能含反斜杠，也不能是代理维护的 .gitignore。
+func ValidSecretsPath(rel string) bool {
+	if rel == SecretsIgnoreName {
+		return false
+	}
+	return ValidFilesPath(rel)
 }
 
 // IsSSHPrivateKey 报告 ssh 根下的 rel 是否是私钥。

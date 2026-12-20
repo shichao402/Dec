@@ -64,6 +64,33 @@ func LocalCredentialStatus(home string, projects []Project) ([]LocalSlot, error)
 		return nil, err
 	}
 
+	userFilesBase := filepath.Join(home, filepath.FromSlash(userFilesRel))
+	if _, err := os.Stat(userFilesBase); err == nil {
+		var files []string
+		werr := filepath.WalkDir(userFilesBase, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !d.IsDir() {
+				files = append(files, path)
+			}
+			return nil
+		})
+		if werr != nil {
+			return nil, werr
+		}
+		sort.Strings(files)
+		for _, f := range files {
+			slot, err := inspectSlot(proto.RootFiles, f, false)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, slot)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+
 	for _, p := range projects {
 		base := filepath.Join(p.Path, secretsDir)
 		if _, err := os.Stat(base); errors.Is(err, fs.ErrNotExist) {

@@ -344,7 +344,7 @@ type SyncRequest struct {
 	// 服务端在没有差异时挂起这个请求，直到内容变更或超时。
 	// 0 表示立即返回，代理首次连接时用它做全量对账。
 	WaitSeconds int `json:"wait_seconds,omitempty"`
-	// Roots 是代理在内置宿主之外额外支持的落点根（ssh、secrets）。
+	// Roots 是代理在内置宿主之外额外支持的落点根（ssh、files、secrets）。
 	//
 	// 云端只向上报了对应根的代理渲染这类条目（.agent/credential-landing 需求 4.5）：
 	// 老代理不认识这些根，收到只会逐条写入失败。追加字段，老代理不带即视为空。
@@ -701,9 +701,9 @@ type DeviceInfo struct {
 	Drift int `json:"drift"`
 	// TooOld 是因代理版本过低、不支持其落点根而未下发的条目数。
 	TooOld int `json:"too_old,omitempty"`
-	// Roots 是代理最近一次上报的额外落点根（ssh、secrets）。
+	// Roots 是代理最近一次上报的额外落点根（ssh、files、secrets）。
 	Roots []string `json:"roots,omitempty"`
-	// Credentials 是 ssh、secrets 两个根下每个条目的落点状态，不含内容（credential-landing 需求 8.2）。
+	// Credentials 是 ssh、files、secrets 三个根下每个条目的落点状态，不含内容（credential-landing 需求 8.2）。
 	Credentials []CredentialSlot `json:"credentials,omitempty"`
 	// NeedsReenroll 表示签发它的 CA 已重建，需要重新登记（ADR 0052）。
 	NeedsReenroll bool `json:"needs_reenroll,omitempty"`

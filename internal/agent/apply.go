@@ -221,6 +221,8 @@ func (w *Writer) Remove(f proto.File) (*WriteResult, error) {
 			return nil, fmt.Errorf("删除 %q 失败: %w", full, err)
 		}
 		switch kind {
+		case credUserFile:
+			removeEmptyUserFilesParents(w.home, full)
 		case credProjectSecret:
 			removeEmptySecretsParents(full)
 		case credNone:

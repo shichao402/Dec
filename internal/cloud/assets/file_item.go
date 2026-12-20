@@ -41,6 +41,17 @@ func validateFileItem(item ssot.ManifestItem) error {
 			return fmt.Errorf("%w: file 条目 %q：~/.ssh/config 必须且只有它能用 managed_block 格式",
 				ErrSchema, item.Path)
 		}
+	case ssot.FileRootFiles:
+		if plane != ssot.PlaneUser {
+			return fmt.Errorf("%w: file 条目 %q 的 files 根只能用于用户平面", ErrSchema, item.Path)
+		}
+		if !proto.ValidFilesPath(item.Target) {
+			return fmt.Errorf("%w: file 条目 %q 的目标 %q 不是合法的 ~/.dec/files 相对路径",
+				ErrSchema, item.Path, item.Target)
+		}
+		if format != ssot.FileFormatWhole {
+			return fmt.Errorf("%w: file 条目 %q：files 根只支持 whole 格式", ErrSchema, item.Path)
+		}
 	case ssot.FileRootSecrets:
 		if plane != ssot.PlaneProject {
 			return fmt.Errorf("%w: file 条目 %q 的 secrets 根只能用于项目平面", ErrSchema, item.Path)
@@ -52,7 +63,7 @@ func validateFileItem(item ssot.ManifestItem) error {
 			return fmt.Errorf("%w: file 条目 %q：secrets 根只支持 whole 格式", ErrSchema, item.Path)
 		}
 	default:
-		return fmt.Errorf("%w: file 条目 %q 的落点根 %q 不受支持（只能是 ssh 或 secrets）", ErrSchema, item.Path, item.Root)
+		return fmt.Errorf("%w: file 条目 %q 的落点根 %q 不受支持（只能是 ssh、files 或 secrets）", ErrSchema, item.Path, item.Root)
 	}
 	return nil
 }

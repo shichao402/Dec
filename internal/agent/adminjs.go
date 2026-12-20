@@ -354,7 +354,7 @@ async function loadDevices() {
   }
 }
 
-// credSlotsTable 列出每台设备 ssh、secrets 两个根的落点状态（credential-landing 需求 8.2）。
+// credSlotsTable 列出每台设备 ssh、files、secrets 三个根的落点状态（credential-landing 需求 8.2）。
 //
 // 只有位置与状态，没有内容：服务端本来就不在这里返回内容。
 function credSlotsTable(list) {
@@ -370,7 +370,7 @@ function credSlotsTable(list) {
         esc(c.reason || '') + '</td></tr>';
     }
   }
-  if (!rows) return empty('还没有 ssh 或 secrets 落点。');
+  if (!rows) return empty('还没有 ssh、files 或 secrets 落点。');
   return '<table><thead><tr><th>设备</th><th>根</th><th>落点</th><th>状态</th><th>原因</th></tr></thead><tbody>' +
     rows + '</tbody></table>';
 }
@@ -631,12 +631,13 @@ function fileSlotCell(it, files) {
   return html;
 }
 
-// addFileItem 在当前 bundle 里新增一条凭据文件（ssh 或 secrets 根）。
+// addFileItem 在当前 bundle 里新增一条受控文件（ssh、files 或 secrets 根）。
 //
 // 含密钥的文件只写密钥占位符，明文放在密钥页：资产文件里出现私钥会被服务端拒绝。
 function addFileItem() {
   if (!currentAsset || !currentBundle) return;
-  confirmDo('新增凭据文件', 'ssh 根落在 ~/.ssh（私钥用 dec_ 开头，config 只写托管块）；' +
+  confirmDo('新增受控文件', 'ssh 根落在 ~/.ssh（私钥用 dec_ 开头，config 只写托管块）；' +
+    'files 根落在 ~/.dec/files；' +
     'secrets 根落在每个订阅项目的 .secrets 目录。写入会立刻下发。', async () => {
     const root = $('fiRoot').value;
     const target = ($('fiTarget').value || '').trim();
@@ -650,8 +651,9 @@ function addFileItem() {
     let manifest = decode(currentAsset.manifest) || ('name: ' + currentBundle + '\nitems: []\n');
     manifest = manifest.replace(/^items:\s*\[\]\s*$/m, 'items:');
     if (!/\n$/.test(manifest)) manifest += '\n';
+    const plane = root === 'secrets' ? 'project' : 'user';
     manifest += '  - kind: file\n    path: ' + path + '\n    name: ' + name +
-      '\n    planes: [' + (root === 'ssh' ? 'user' : 'project') + ']\n    root: ' + root +
+      '\n    planes: [' + plane + ']\n    root: ' + root +
       '\n    target: ' + target + '\n' +
       (root === 'ssh' && target === 'config' ? '    format: managed_block\n' : '');
     const files = (currentAsset.files || []).map((f) => ({ path: f.path, content: f.content, executable: !!f.executable }));
@@ -660,13 +662,14 @@ function addFileItem() {
       bundle: currentBundle,
       items: files,
       manifest: encode(manifest),
-      message: '管理面新增凭据文件 ' + root + '/' + target
+      message: '管理面新增受控文件 ' + root + '/' + target
     });
     await openBundle(currentBundle);
     await loadBundles();
   }, {
     okText: '写入并下发',
     extraHTML: '<label for="fiRoot">落点根</label><select id="fiRoot"><option value="ssh">ssh（~/.ssh）</option>' +
+      '<option value="files">files（~/.dec/files）</option>' +
       '<option value="secrets">secrets（项目 .secrets）</option></select>' +
       '<label for="fiTarget">目标路径</label><input id="fiTarget" placeholder="例如 dec_github、config.d/dec.conf、relkit/token.json">' +
       '<label for="fiSecret">密钥名（含密钥时填，内容留空）</label><input id="fiSecret" placeholder="例如 ssh-dec-github">' +

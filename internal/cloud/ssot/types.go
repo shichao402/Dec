@@ -79,15 +79,16 @@ const (
 	KindMCP AssetKind = "mcp"
 	// KindEnv 是环境变量模板，渲染时用密钥填充。
 	KindEnv AssetKind = "env"
-	// KindFile 是落到凭据根（~/.ssh、<项目>/.secrets）的单个文件
+	// KindFile 是落到受控落点根（~/.ssh、~/.dec/files、<项目>/.secrets）的单个文件
 	// （.agent/credential-landing 需求 4）。内容整份存为一个文件，
 	// 敏感内容用 {{secret:名称}} 引用密钥。
 	KindFile AssetKind = "file"
 )
 
-// file 条目可用的落点根，名字与 proto.RootSSH / proto.RootSecrets 一致。
+// file 条目可用的落点根，名字与 proto.RootSSH / proto.RootFiles / proto.RootSecrets 一致。
 const (
 	FileRootSSH     = "ssh"
+	FileRootFiles   = "files"
 	FileRootSecrets = "secrets"
 )
 
