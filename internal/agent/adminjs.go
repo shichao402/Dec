@@ -1167,6 +1167,10 @@ function addLocalProject(registration) {
   confirmDo('授权本机目录', '请核对项目 ID 与这台机器上的实际目录。' +
     '如果目录在主目录外，必须手动选择允许同步的文档范围。云端订阅不会改变。', async () => {
     const scope = $('cfExternalScope').value;
+    if ($('cfExternalScopeWrap').dataset.outsideHome === '1' && !scope) {
+      $('cfExternalScope').focus();
+      throw new Error('该目录位于用户主目录外，请先在上方选择允许同步的文档范围。');
+    }
     const current = (await readProjectJSON('/api/projects')).projects || [];
     if (current.some((p) => p.ID === id)) {
       throw new Error('该项目已在本机登记。不会覆盖现有授权，请关闭弹窗并核对项目卡片。');
@@ -1183,12 +1187,55 @@ function addLocalProject(registration) {
     okText: '确认授权',
     extraHTML: '<label for="cfID">项目 ID</label><input id="cfID" readonly>' +
       '<label for="cfPath">本机绝对路径</label><input id="cfPath" readonly>' +
-      '<label for="cfExternalScope">主目录外的授权范围</label><select id="cfExternalScope">' +
-      '<option value="">不授权主目录外的路径</option><option value="skills">仅 Skill 文档</option>' +
-      '<option value="documents">Skill 和 Rule 文档</option></select>'
+      '<div id="cfPathNote" class="sub" style="margin:8px 0 0">正在检查目录位置…</div>' +
+      '<div id="cfExternalScopeWrap" hidden><label for="cfExternalScope">主目录外的授权范围</label>' +
+      '<select id="cfExternalScope"><option value="">请选择允许同步的文档范围…</option>' +
+      '<option value="skills">仅 Skill 文档</option>' +
+      '<option value="documents">Skill 和 Rule 文档</option></select></div>'
   });
   $('cfID').value = id;
   $('cfPath').value = path;
+  inspectLocalProjectPath(path, $('cfPathNote'), $('cfExternalScopeWrap'), $('cfExternalScope'), $('cfOK'));
+}
+
+async function inspectLocalProjectPath(path, note, wrap, sel, okBtn) {
+  const syncOK = () => {
+    okBtn.disabled = wrap.dataset.outsideHome === '1' && !sel.value;
+  };
+  sel.addEventListener('change', () => {
+    $('cfError').innerHTML = '';
+    syncOK();
+  });
+  try {
+    const res = await postJSON('/api/projects/check', { path: path });
+    if (!wrap.isConnected) return;
+    if (res.outside_home) {
+      wrap.hidden = false;
+      wrap.dataset.outsideHome = '1';
+      sel.options[0].textContent = '请选择允许同步的文档范围…';
+      note.className = 'sub warn';
+      note.textContent = '该目录位于用户主目录外，请手动选择允许同步的文档范围。' +
+        '外部目录仅支持不含密钥的 Skill / Rule 文档（不支持脚本、凭据、环境变量或 MCP）。';
+      syncOK();
+      if (!res.valid && res.error) $('cfError').innerHTML = err(res.error);
+    } else {
+      wrap.hidden = true;
+      wrap.dataset.outsideHome = '0';
+      sel.value = '';
+      note.className = 'sub';
+      note.textContent = res.valid ? '该目录位于当前用户主目录内，可直接授权。' : '';
+      okBtn.disabled = false;
+      if (!res.valid && res.error) $('cfError').innerHTML = err(res.error);
+    }
+  } catch (e) {
+    if (!wrap.isConnected) return;
+    wrap.hidden = false;
+    wrap.dataset.outsideHome = '';
+    sel.options[0].textContent = '仅主目录内（不授权主目录外）';
+    note.className = 'sub';
+    note.textContent = '未能预检目录位置：如果目录在用户主目录外，请手动选择允许同步的文档范围。';
+    okBtn.disabled = false;
+  }
 }
 
 // addCloudProject 只保存云端配置。本机授权由目标设备上的项目卡片单独发起。

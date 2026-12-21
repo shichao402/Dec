@@ -88,7 +88,7 @@ func SaveProjects(stateDir string, projects []Project) error {
 			continue
 		}
 		if p.externalScope() == "" {
-			return fmt.Errorf("%w: 请在本机明确授权用户目录之外的项目 %q", ErrNotAllowed, p.Path)
+			return fmt.Errorf("%w: 目录 %s 位于用户主目录外，请先选择允许同步的文档范围（仅 Skill 文档，或 Skill 和 Rule 文档）", ErrNotAllowed, p.Path)
 		}
 		if err := validateExternalProject(p.Path); err != nil {
 			return err

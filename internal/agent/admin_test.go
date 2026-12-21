@@ -372,3 +372,31 @@ func TestAdminLegacyToolsSafety(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminAddLocalProjectExternalGuidance(t *testing.T) {
+	add := funcBody(t, adminJS, "addLocalProject")
+	inspect := funcBody(t, adminJS, "inspectLocalProjectPath")
+	if add == "" || inspect == "" {
+		t.Fatalf("缺少 addLocalProject 或 inspectLocalProjectPath 函数")
+	}
+	if !strings.Contains(add, "inspectLocalProjectPath(") {
+		t.Fatal("addLocalProject 应调用 inspectLocalProjectPath 预检路径")
+	}
+	if !strings.Contains(inspect, "/api/projects/check") {
+		t.Fatal("inspectLocalProjectPath 应调用 /api/projects/check")
+	}
+	optEmpty := strings.Index(add, `<option value="">`)
+	optSkills := strings.Index(add, `<option value="skills">`)
+	optDocs := strings.Index(add, `<option value="documents">`)
+	if optEmpty < 0 || optSkills < optEmpty || optDocs < optEmpty {
+		t.Fatalf("主目录外授权范围必须以空值占位选项开头，不能默认选中权限")
+	}
+	if strings.Contains(add, " selected") {
+		t.Fatal("addLocalProject 不应预选任何授权范围")
+	}
+	l := newTestLoopback(t, LoopbackOptions{})
+	body := getPath(t, l, "/admin").Body.String()
+	if !strings.Contains(body, "button.pri:disabled") {
+		t.Fatal("管理面样式应定义 button.pri:disabled")
+	}
+}

@@ -14,7 +14,7 @@ import (
 )
 
 func TestMCPPrepareLocalProjectIsReadOnly(t *testing.T) {
-	home, external := t.TempDir(), filepath.Join(t.TempDir(), "Project + notes")
+	home, external := externalTestDir(t), filepath.Join(externalTestDir(t), "Project + notes")
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	if err := os.Mkdir(external, 0o700); err != nil {

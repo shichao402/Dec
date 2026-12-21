@@ -75,6 +75,7 @@ button.act { background:var(--bg); border:1px solid var(--line); color:var(--txt
 button.act:hover { border-color:var(--mut); }
 button.pri { background:#1c1f23; border:1px solid #1c1f23; color:#fff; font:inherit; padding:7px 16px; border-radius:7px; cursor:pointer; }
 button.pri.hot { background:var(--bad); border-color:var(--bad); color:#fff; }
+button.pri:disabled { opacity:.45; cursor:not-allowed; }
 @media (prefers-color-scheme: dark) { button.pri { background:#e6e8eb; border-color:#e6e8eb; color:#16181c; } }
 button.danger { background:transparent; border:1px solid var(--bad); color:var(--bad); font:inherit; font-size:12px; padding:4px 10px; border-radius:6px; cursor:pointer; }
 label { display:block; font-size:12px; color:var(--mut); margin:10px 0 4px; }

@@ -3,8 +3,11 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -217,5 +220,79 @@ func TestProtoSourceConstants(t *testing.T) {
 	}
 	if protoSourceMCP != proto.SourceMCP {
 		t.Fatalf("MCP 来源 %q 与协议 %q 不一致", protoSourceMCP, proto.SourceMCP)
+	}
+}
+
+func TestLoopbackProjectCheck(t *testing.T) {
+	home, outside := externalTestDir(t), externalTestDir(t)
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", home)
+	} else {
+		t.Setenv("HOME", home)
+	}
+	inside := filepath.Join(home, "proj")
+	l := newTestLoopback(t, LoopbackOptions{})
+	host := "127.0.0.1:" + l.port()
+
+	postCheck := func(p string) map[string]any {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]string{"path": p})
+		rec := callWith(t, l, "/api/projects/check", host, "", string(payload))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("check %q 返回 %d：%s", p, rec.Code, rec.Body.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("解析响应失败: %v", err)
+		}
+		return out
+	}
+
+	if out := postCheck(inside); out["outside_home"] != false || out["valid"] != true {
+		t.Fatalf("主目录内路径预期 outside_home=false, valid=true，得到 %v", out)
+	}
+	if out := postCheck(outside); out["outside_home"] != true || out["valid"] != true {
+		t.Fatalf("主目录外存在目录预期 outside_home=true, valid=true，得到 %v", out)
+	}
+	missing := filepath.Join(outside, "missing")
+	out := postCheck(missing)
+	if out["outside_home"] != true || out["valid"] != false {
+		t.Fatalf("主目录外不存在目录预期 outside_home=true, valid=false，得到 %v", out)
+	}
+	errMsg, _ := out["error"].(string)
+	if errMsg == "" || strings.HasPrefix(errMsg, ErrNotAllowed.Error()) {
+		t.Fatalf("error 应非空且不含内部哨兵前缀，得到 %q", errMsg)
+	}
+
+	getReq := httptest.NewRequest(http.MethodGet, "/api/projects/check", nil)
+	getReq.Host = host
+	getRec := httptest.NewRecorder()
+	l.Handler().ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET 应被拒绝，得到 %d", getRec.Code)
+	}
+
+	foreign := callWith(t, l, "/api/projects/check", "evil.example.com:"+l.port(), "", `{"path":"/tmp"}`)
+	if foreign.Code != http.StatusForbidden {
+		t.Fatalf("外部 Host 应被拒绝，得到 %d", foreign.Code)
+	}
+}
+
+func TestLoopbackProjectsErrorStripsSentinelPrefix(t *testing.T) {
+	l := newTestLoopback(t, LoopbackOptions{
+		SaveProjects: func([]Project) error {
+			return fmt.Errorf("%w: 示例原因", ErrNotAllowed)
+		},
+	})
+	rec := callWith(t, l, "/api/projects", "127.0.0.1:"+l.port(), "", `[]`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("预期 400，得到 %d：%s", rec.Code, rec.Body.String())
+	}
+	var out map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("解析响应失败: %v", err)
+	}
+	if out["error"] != "示例原因" {
+		t.Fatalf("预期去掉 target not allowed 前缀得到 %q，实际得到 %q", "示例原因", out["error"])
 	}
 }

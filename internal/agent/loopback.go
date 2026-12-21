@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -121,6 +122,7 @@ func (l *Loopback) Handler() http.Handler {
 	mux.HandleFunc("/api/recover", l.handleRecover)
 	mux.HandleFunc("/api/reenroll", l.handleReenroll)
 	mux.HandleFunc("/api/projects", l.handleProjects)
+	mux.HandleFunc("/api/projects/check", l.handleProjectCheck)
 	mux.HandleFunc("/api/call", l.handleCall)
 	l.mountTools(mux)
 	mux.Handle("/mcp", l.handleMCP())
@@ -422,13 +424,70 @@ func (l *Loopback) handleProjects(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := l.opts.SaveProjects(in); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": userFacingProjectError(err)})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+func userFacingProjectError(err error) string {
+	if err == nil {
+		return ""
+	}
+	return strings.TrimPrefix(err.Error(), ErrNotAllowed.Error()+": ")
+}
+
+// handleProjectCheck 只读预检项目路径是否位于用户主目录外及是否合法。
+// 使用 POST JSON 避免把本机路径带入 URL 或访问日志。
+func (l *Loopback) handleProjectCheck(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var in struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	raw := strings.TrimSpace(in.Path)
+	if raw == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "项目路径不能为空"})
+		return
+	}
+	if !filepath.IsAbs(raw) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"outside_home": false,
+			"valid":        false,
+			"error":        fmt.Sprintf("项目路径必须是绝对路径：%s", raw),
+		})
+		return
+	}
+	home, err := HomeDir()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	clean := filepath.Clean(raw)
+	outside := !isWithin(home, clean)
+	var vErr error
+	if outside {
+		vErr = validateExternalProject(clean)
+	} else {
+		vErr = checkProjectRoot(home, clean)
+	}
+	out := map[string]any{
+		"outside_home": outside,
+		"valid":        vErr == nil,
+	}
+	if vErr != nil {
+		out["error"] = userFacingProjectError(vErr)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // handleCall 转发一次协议调用。

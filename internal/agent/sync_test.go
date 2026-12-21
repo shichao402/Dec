@@ -159,7 +159,7 @@ func newTestSyncer(t *testing.T, srv *httptest.Server, fs *fakeServer) (*Syncer,
 			DeviceID:        "dev-1",
 		}
 	}
-	home := t.TempDir()
+	home := externalTestDir(t)
 	state := t.TempDir()
 	store := NewIdentityStore(state)
 	if err := store.Save(selfSignedIdentity(t, "dev-1")); err != nil {
@@ -459,7 +459,7 @@ func TestSyncNoIdentityStopsBeforeSync(t *testing.T) {
 		Aligned:         true,
 	}}
 	srv := newFakeServer(t, fs)
-	home := t.TempDir()
+	home := externalTestDir(t)
 	state := t.TempDir()
 	// 刻意不写身份：模拟刚装好还没登记。
 	s, err := NewSyncer(Options{
