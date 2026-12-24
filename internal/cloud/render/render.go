@@ -77,6 +77,11 @@ type File struct {
 	File proto.File
 	// Hash 是内容哈希，服务端与代理共用同一算法（ssot.SumHex）。
 	Hash string
+	// Bundle、Kind、Path、Name 仅用于服务端设备视角聚合展示，不进入线协议。
+	Bundle string
+	Kind   ssot.AssetKind
+	Path   string
+	Name   string
 }
 
 // Alert 是渲染过程中的告警，由上层写进审计并推送通知（需求 4.5）。
@@ -373,7 +378,14 @@ func (r *Renderer) renderDevice(dev ssot.Device) (*Rendered, error) {
 					hash = ssot.SumHex([]byte(pf.Content))
 				}
 
-				files = append(files, File{File: pf, Hash: hash})
+				files = append(files, File{
+					File:   pf,
+					Hash:   hash,
+					Bundle: bundle,
+					Kind:   item.Kind,
+					Path:   p.src,
+					Name:   item.Name,
+				})
 			}
 		}
 	}
@@ -436,6 +448,11 @@ func projectLabel(p ssot.Project) string {
 		return p.Name
 	}
 	return p.ID
+}
+
+// ProjectsOf 返回某台设备登记的项目列表。
+func (r *Renderer) ProjectsOf(deviceID string) ([]ssot.Project, error) {
+	return r.projectsOf(deviceID)
 }
 
 // projectsOf 读取某台设备登记的项目。

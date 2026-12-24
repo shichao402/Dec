@@ -101,6 +101,48 @@ dialog::backdrop { background:rgba(0,0,0,.4); }
 .dlg-foot { display:flex; justify-content:flex-end; gap:8px; padding:14px 22px; border-top:1px solid var(--line); }
 .banner { padding:10px 14px; border-radius:8px; font-size:13px; margin-bottom:14px; border:1px solid var(--line); background:var(--card); }
 .banner.bad { border-color:var(--bad); color:var(--bad); }
+.dv-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:14px; }
+.dv-head .sub { margin:0; }
+.dv-summary { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.dv-layout { display:grid; grid-template-columns:232px minmax(0, 1fr); gap:16px; align-items:start; }
+@media (max-width: 780px) { .dv-layout { grid-template-columns:1fr; } }
+.dv-side { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:8px; }
+.dv-side-title { font-size:12px; color:var(--mut); padding:4px 8px 8px; font-weight:500; }
+.dv-item { display:block; width:100%; text-align:left; background:transparent; border:1px solid transparent; border-radius:8px; padding:9px 10px; margin-bottom:4px; cursor:pointer; color:var(--txt); font:inherit; }
+.dv-item:last-child { margin-bottom:0; }
+.dv-item:hover { background:var(--bg); }
+.dv-item.on { background:var(--bg); border-color:var(--line); }
+.dv-item.revoked { opacity:.6; }
+.dv-item-top { display:flex; align-items:center; gap:7px; font-weight:500; font-size:13px; }
+.dv-item-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; }
+.dv-item-meta { font-size:11px; color:var(--mut); margin-top:3px; display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+.dv-dot { width:7px; height:7px; border-radius:50%; background:var(--warn); flex:0 0 auto; }
+.dv-dot.ok { background:var(--ok); }
+.dv-dot.bad { background:var(--bad); }
+.dv-main { min-width:0; }
+.dv-card-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:10px; }
+.dv-title { margin:0; font-size:17px; font-weight:600; color:var(--txt); }
+.dv-meta-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(175px, 1fr)); gap:8px 16px; margin-top:10px; padding-top:10px; border-top:1px dashed var(--line); font-size:12px; }
+.dv-kv { min-width:0; }
+.dv-kv .k { display:block; font-size:11px; }
+.dv-kv .v { display:block; text-align:left; font-size:12px; }
+.dv-subnav { display:flex; gap:4px; margin-bottom:14px; border-bottom:1px solid var(--line); padding-bottom:8px; flex-wrap:wrap; }
+.dv-subnav button { background:transparent; border:1px solid transparent; color:var(--mut); font:inherit; font-size:13px; padding:5px 12px; border-radius:7px; cursor:pointer; }
+.dv-subnav button:hover { background:var(--card); color:var(--txt); }
+.dv-subnav button.on { background:var(--card); border-color:var(--line); color:var(--txt); font-weight:500; }
+.dv-sec-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:10px; }
+.dv-sec-head h3 { margin:0; }
+.dv-filters { display:flex; gap:6px; flex-wrap:wrap; }
+.dv-filters button.on { border-color:var(--txt); font-weight:500; }
+.dv-proj { border:1px solid var(--line); border-radius:8px; padding:12px 14px; margin-bottom:10px; }
+.dv-proj:last-child { margin-bottom:0; }
+.dv-proj-head { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:6px; }
+.dv-proj-name { font-weight:600; font-size:14px; }
+.dv-note { margin:8px 0 0; font-size:12px; color:var(--mut); }
+.dv-note.bad { color:var(--bad); }
+.dv-note.warn { color:var(--warn); }
+.dv-proj .toolbar { margin:10px 0 0; }
+.dv-divider { font-size:11px; color:var(--mut); padding:8px 8px 4px; margin-top:4px; border-top:1px dashed var(--line); }
 </style>
 </head>
 <body>
@@ -116,6 +158,7 @@ dialog::backdrop { background:rgba(0,0,0,.4); }
       <button data-page="projects">项目</button>
       <button data-page="tools">工具</button>
       <button data-page="settings">设置</button>
+      <button data-page="device-view">设备视角</button>
     </nav>
     <span id="conn" class="tag" title="正在读取本机状态">检查中</span>
   </div>
@@ -280,6 +323,23 @@ dialog::backdrop { background:rgba(0,0,0,.4); }
       <h3>本机</h3>
       <p class="sub" style="margin:0 0 12px">这里显示本机代理最近一次握手拿到的间隔。它与上面的云端值不一致时，通常是还没走到下一轮握手。</p>
       <div id="settingsLocal"></div>
+    </div>
+  </section>
+
+  <section id="page-device-view">
+    <div class="dv-head">
+      <div>
+        <h2>设备视角</h2>
+        <p class="sub">从任意一台「我的设备」集中管理全部设备的资产、项目目录授权、密钥与诊断状态。</p>
+      </div>
+      <div class="dv-summary">
+        <span id="dvSummary"></span>
+        <button type="button" class="act" onclick="loadDeviceView()">刷新</button>
+      </div>
+    </div>
+    <div class="dv-layout">
+      <aside class="dv-side" id="dvDeviceList" aria-label="设备列表"></aside>
+      <div class="dv-main" id="dvWorkbench" aria-live="polite"></div>
     </div>
   </section>
 </main>

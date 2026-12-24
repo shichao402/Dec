@@ -53,6 +53,9 @@ func (s *Server) mDevices(req *proto.Request, dev ssot.Device) *proto.Response {
 		// 漂移条数：把渲染结果与状态比一次。渲染失败（例如根密钥未加载）时
 		// 不算漂移，避免恢复模式下满屏红色。
 		if !d.Revoked {
+			if home, herr := s.render.States().HomeDir(d.ID); herr == nil {
+				info.HomeDir = home
+			}
 			if roots, rerr := s.render.States().Roots(d.ID); rerr == nil {
 				info.Roots = roots
 			}
@@ -209,17 +212,24 @@ func (s *Server) mProjects(req *proto.Request, dev ssot.Device) *proto.Response 
 		nameOf[d.ID] = d.Name
 	}
 
+	stateCache := make(map[string]map[string]proto.LocalProjectState)
+	statesFor := func(deviceID string) map[string]proto.LocalProjectState {
+		if m, ok := stateCache[deviceID]; ok {
+			return m
+		}
+		m := map[string]proto.LocalProjectState{}
+		if list, lerr := s.render.States().ProjectStates(deviceID); lerr == nil {
+			for _, ps := range list {
+				m[ps.ID] = ps
+			}
+		}
+		stateCache[deviceID] = m
+		return m
+	}
+
 	out := make([]proto.ProjectInfo, 0, len(all))
 	for _, p := range all {
-		out = append(out, proto.ProjectInfo{
-			ID:           p.ID,
-			DeviceID:     p.DeviceID,
-			DeviceName:   nameOf[p.DeviceID],
-			Name:         p.Name,
-			Path:         p.Path,
-			Bundles:      p.Bundles,
-			RegisteredAt: p.RegisteredAt.Format(time.RFC3339),
-		})
+		out = append(out, buildProjectInfo(p, nameOf[p.DeviceID], statesFor(p.DeviceID)))
 	}
 	return okPayload(req.ID, &proto.ProjectsResponse{Projects: out})
 }

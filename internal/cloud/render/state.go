@@ -60,6 +60,10 @@ type deviceState struct {
 	// Roots 是代理最近一次对账上报的额外落点根（credential-landing 需求 4.5），
 	// 供管理面在不发起对账的情况下判断哪些条目因代理版本过低没有下发。
 	Roots []string `json:"roots,omitempty"`
+	// HomeDir 是代理最近一次上报的用户主目录。
+	HomeDir string `json:"home_dir,omitempty"`
+	// ProjectStates 是代理最近一次上报的本机项目授权状态与校验错误。
+	ProjectStates []proto.LocalProjectState `json:"project_states,omitempty"`
 }
 
 // StateStore 管理设备下发状态。
@@ -350,6 +354,211 @@ func (s *StateStore) clear(deviceID string) error {
 	return nil
 }
 
+// RecordDeviceContext 记录代理上报的用户主目录与本机项目授权状态；未变化时不落盘。
+func (s *StateStore) RecordDeviceContext(deviceID, homeDir string, projects []proto.LocalProject, states []proto.LocalProjectState) error {
+	var next []proto.LocalProjectState
+	if len(states) > 0 {
+		next = append([]proto.LocalProjectState(nil), states...)
+	} else if len(projects) > 0 {
+		next = make([]proto.LocalProjectState, 0, len(projects))
+		for _, p := range projects {
+			next = append(next, proto.LocalProjectState{
+				ID:            p.ID,
+				Path:          p.Path,
+				Authorized:    true,
+				OutsideHome:   p.ExternalDocuments != "",
+				ExternalScope: p.ExternalDocuments,
+			})
+		}
+	}
+	sort.Slice(next, func(i, j int) bool { return next[i].ID < next[j].ID })
+
+	homeDir = strings.TrimSpace(homeDir)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, err := s.loadLocked(deviceID)
+	if err != nil {
+		return err
+	}
+	changed := false
+	if homeDir != "" && st.HomeDir != homeDir {
+		st.HomeDir = homeDir
+		changed = true
+	}
+	if !slices.Equal(st.ProjectStates, next) {
+		st.ProjectStates = next
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return s.saveLocked(st)
+}
+
+// HomeDir 返回设备最近一次上报的用户主目录。
+func (s *StateStore) HomeDir(deviceID string) (string, error) {
+	st, err := s.Load(deviceID)
+	if err != nil {
+		return "", err
+	}
+	return st.HomeDir, nil
+}
+
+// ProjectStates 返回设备最近一次上报的本机项目授权状态。
+func (s *StateStore) ProjectStates(deviceID string) ([]proto.LocalProjectState, error) {
+	st, err := s.Load(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	return append([]proto.LocalProjectState(nil), st.ProjectStates...), nil
+}
+
+// DeviceAssetItems 汇总一台设备上每条资产的渲染与落盘状态，不含任何密钥明文。
+func (s *StateStore) DeviceAssetItems(deviceID string, want *Rendered, projectStates []proto.LocalProjectState) ([]proto.DeviceAssetItem, error) {
+	st, err := s.Load(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	projByID := make(map[string]proto.LocalProjectState, len(projectStates))
+	for _, ps := range projectStates {
+		projByID[ps.ID] = ps
+	}
+	items := make([]proto.DeviceAssetItem, 0, len(want.Files)+len(want.Alerts))
+	for _, f := range want.Files {
+		plane := string(proto.PlanUser)
+		projSeen := map[string]bool{}
+		var projIDs []string
+		var displayPaths []string
+		for _, t := range f.File.Targets {
+			if t.Plan == proto.PlanProject {
+				plane = string(proto.PlanProject)
+				if t.ProjectID != "" && !projSeen[t.ProjectID] {
+					projSeen[t.ProjectID] = true
+					projIDs = append(projIDs, t.ProjectID)
+				}
+			}
+			displayPaths = append(displayPaths, logicalTargetPath(t))
+		}
+		sort.Strings(projIDs)
+		displayPaths = dedupStrings(displayPaths)
+
+		prev, ok := st.Files[f.File.ID]
+		item := proto.DeviceAssetItem{
+			ID:         f.File.ID,
+			Bundle:     f.Bundle,
+			Plane:      plane,
+			ProjectIDs: projIDs,
+			Kind:       string(f.Kind),
+			Path:       f.Path,
+			Name:       f.Name,
+			Secret:     f.File.Secret,
+			Paths:      displayPaths,
+		}
+		if ok && len(prev.Paths) > 0 {
+			item.Paths = append([]string(nil), prev.Paths...)
+		}
+		if ok && !prev.AppliedAt.IsZero() {
+			at := prev.AppliedAt
+			item.AppliedAt = &at
+		}
+		switch {
+		case ok && prev.Error != "":
+			item.Status = proto.SlotRejected
+			item.Reason = prev.Error
+		case ok && prev.Hash == f.Hash:
+			item.Status = proto.SlotLanded
+		case ok && prev.Hash != "":
+			item.Status = proto.SlotDrift
+		default:
+			item.Status = proto.SlotPending
+			if plane == string(proto.PlanProject) && len(projIDs) > 0 {
+				var reasons []string
+				for _, pid := range projIDs {
+					ps, exists := projByID[pid]
+					if !exists || !ps.Authorized {
+						if ps.Error != "" {
+							reasons = append(reasons, ps.Error)
+						} else {
+							reasons = append(reasons, "项目目录未授权")
+						}
+					}
+				}
+				if len(reasons) > 0 {
+					item.Reason = strings.Join(dedupStrings(reasons), "；")
+				}
+			}
+		}
+		items = append(items, item)
+	}
+	for _, a := range want.Alerts {
+		status := "render_error"
+		if a.Root != "" {
+			status = proto.SlotTooOld
+		}
+		bundle := ""
+		if rest, ok := strings.CutPrefix(a.ID, "asset:"); ok {
+			bundle, _, _ = strings.Cut(rest, ":")
+		} else if rest, ok := strings.CutPrefix(a.ID, "bundle:"); ok {
+			bundle = rest
+		}
+		items = append(items, proto.DeviceAssetItem{
+			ID:     a.ID,
+			Bundle: bundle,
+			Status: status,
+			Reason: a.Reason,
+		})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].Bundle != items[j].Bundle {
+			return items[i].Bundle < items[j].Bundle
+		}
+		if items[i].Plane != items[j].Plane {
+			return items[i].Plane < items[j].Plane
+		}
+		if items[i].Path != items[j].Path {
+			return items[i].Path < items[j].Path
+		}
+		return items[i].ID < items[j].ID
+	})
+	return items, nil
+}
+
+func logicalTargetPath(t proto.Target) string {
+	switch t.Root {
+	case proto.RootSSH:
+		return "~/.ssh/" + t.Path
+	case proto.RootFiles:
+		return "~/.dec/files/" + t.Path
+	case proto.RootSecrets:
+		return "<" + t.ProjectID + ">/.secrets/" + t.Path
+	}
+	if t.Plan == proto.PlanProject {
+		return "<" + t.ProjectID + ">/" + t.Root + "/" + t.Path
+	}
+	return t.Root + "/" + t.Path
+}
+
+func projectGrantDirectives(projects []ssot.Project) []proto.ProjectGrantDirective {
+	var out []proto.ProjectGrantDirective
+	for _, p := range projects {
+		if p.Grant == nil {
+			continue
+		}
+		if p.Grant.Mode != ssot.ProjectGrantAuthorized && p.Grant.Mode != ssot.ProjectGrantRevoked {
+			continue
+		}
+		out = append(out, proto.ProjectGrantDirective{
+			ProjectID:     p.ID,
+			Path:          p.Path,
+			Mode:          p.Grant.Mode,
+			ExternalScope: p.Grant.ExternalScope,
+			UpdatedAt:     p.Grant.UpdatedAt,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ProjectID < out[j].ProjectID })
+	return out
+}
+
 // Sync 处理一次对账，产出需要补发的 batch（需求 4.2、4.3、6.2）。
 //
 // 步骤：
@@ -367,6 +576,11 @@ func (r *Renderer) Sync(dev ssot.Device, req proto.SyncRequest) (*proto.SyncResp
 	if err := r.states.RecordRoots(dev.ID, req.Roots); err != nil {
 		return nil, err
 	}
+	if err := r.states.RecordDeviceContext(dev.ID, req.HomeDir, req.Projects, req.ProjectStates); err != nil {
+		return nil, err
+	}
+	projects, _ := r.projectsOf(dev.ID)
+	grants := projectGrantDirectives(projects)
 	want, err := r.renderSnapshot(dev, true)
 	if err != nil {
 		return nil, err
@@ -490,7 +704,7 @@ func (r *Renderer) Sync(dev ssot.Device, req proto.SyncRequest) (*proto.SyncResp
 	}
 
 	if len(files) == 0 && len(deletes) == 0 {
-		return &proto.SyncResponse{Batch: nil, Accepted: true, Overrides: overrides, Checks: checksOf(want, state), ProjectDocuments: scope}, nil
+		return &proto.SyncResponse{Batch: nil, Accepted: true, Overrides: overrides, Checks: checksOf(want, state), ProjectDocuments: scope, ProjectGrants: grants}, nil
 	}
 	if err := r.states.RecordPlan(dev.ID, files); err != nil {
 		return nil, err
@@ -508,6 +722,7 @@ func (r *Renderer) Sync(dev ssot.Device, req proto.SyncRequest) (*proto.SyncResp
 		Overrides:        overrides,
 		Checks:           checksOf(want, state),
 		ProjectDocuments: scope,
+		ProjectGrants:    grants,
 	}, nil
 }
 

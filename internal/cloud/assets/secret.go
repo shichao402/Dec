@@ -202,6 +202,64 @@ func (w *Writer) DeleteSecret(in PutSecretInput, force bool) (string, error) {
 	})
 }
 
+// ScanSecretRefs 扫描全部自有资产里真实可内联的密钥引用（跳过第三方镜像与 skill/rule）。
+func (w *Writer) ScanSecretRefs() (bySecret map[string][]proto.SecretRef, byBundle map[string][]string, err error) {
+	bySecret = map[string][]proto.SecretRef{}
+	byBundle = map[string][]string{}
+	err = w.store.ReadSnapshot(func() error {
+		bundles, lerr := w.ListBundles()
+		if lerr != nil {
+			return lerr
+		}
+		for _, bundle := range bundles {
+			manifest, files, _, rerr := w.ReadBundle(bundle)
+			if rerr != nil {
+				if errors.Is(rerr, ssot.ErrNotFound) {
+					continue
+				}
+				return rerr
+			}
+			if manifest.Mirror != nil {
+				continue
+			}
+			content := make(map[string][]byte, len(files))
+			for _, f := range files {
+				content[f.Path] = f.Content
+			}
+			bundleSeen := map[string]bool{}
+			for _, item := range manifest.Items {
+				if !item.Kind.AllowsSecretInline() {
+					continue
+				}
+				raw := content[item.Path]
+				if len(raw) == 0 {
+					continue
+				}
+				for _, sec := range ExtractSecretRefs(raw) {
+					bySecret[sec] = append(bySecret[sec], proto.SecretRef{Bundle: bundle, Item: item.Path})
+					bundleSeen[sec] = true
+				}
+			}
+			if len(bundleSeen) > 0 {
+				names := make([]string, 0, len(bundleSeen))
+				for sec := range bundleSeen {
+					names = append(names, sec)
+				}
+				sort.Strings(names)
+				byBundle[bundle] = names
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	for sec, refs := range bySecret {
+		bySecret[sec] = normalizeRefs(refs)
+	}
+	return bySecret, byBundle, nil
+}
+
 // findAssetRefs 找出引用了某个密钥的全部资产条目。
 func (w *Writer) findAssetRefs(secret string) ([]string, error) {
 	bundles, err := w.ListBundles()

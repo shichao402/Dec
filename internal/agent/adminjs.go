@@ -133,6 +133,7 @@ function show(page) {
   }
   if (page === 'tools') loadTools();
   if (page === 'settings') loadSettings();
+  if (page === 'device-view') loadDeviceView();
   // 残留提示只在打开概览时扫一次，不随 10 秒轮询（legacy-cleanup 需求 3.4）。
   if (page === 'overview') loadLegacyHint();
 }
@@ -1748,6 +1749,864 @@ function saveUpdateInterval() {
       renderUpdateInterval(s);
       await loadSettings();
     }, { okText: '保存' });
+}
+
+// ---------- 设备视角 ----------
+
+let dvSelectedID = '';
+let dvSubTab = 'assets';
+let dvDevices = [];
+let dvDetail = null;
+let dvLocalID = '';
+let dvItemFilter = 'all';
+let dvBundleEditor = null;
+let dvLoadSeq = 0;
+let dvFollowUpTimer = null;
+
+function dvScheduleFollowUp(deviceID) {
+  if (dvFollowUpTimer) clearTimeout(dvFollowUpTimer);
+  dvFollowUpTimer = setTimeout(() => {
+    dvFollowUpTimer = null;
+    if ($('page-device-view').classList.contains('on') && dvSelectedID === deviceID) {
+      loadDvDetail(deviceID, true);
+    }
+  }, 2500);
+}
+
+async function loadDeviceView(keepSelection) {
+  const seq = ++dvLoadSeq;
+  try {
+    const [devResp, statusResp] = await Promise.all([
+      api('devices'),
+      fetch('/api/status', { cache: 'no-store', headers: { 'Accept': 'application/json' } }).then((r) => r.ok ? r.json() : {}).catch(() => ({}))
+    ]);
+    if (seq !== dvLoadSeq) return;
+    dvDevices = devResp.devices || [];
+    dvLocalID = statusResp.device_id || '';
+    const active = dvDevices.filter((x) => !x.revoked);
+    const online = active.filter((x) => x.online).length;
+    const drifted = active.filter((x) => (x.drift || 0) > 0 || (x.too_old || 0) > 0).length;
+    $('dvSummary').innerHTML =
+      '<span class="tag">' + esc(active.length) + ' 台设备</span> ' +
+      '<span class="tag ok">' + esc(online) + ' 在线</span>' +
+      (drifted ? ' <span class="tag warn">' + esc(drifted) + ' 待处理</span>' : '');
+
+    if (!keepSelection || !dvDevices.some((x) => x.id === dvSelectedID)) {
+      if (dvLocalID && dvDevices.some((x) => x.id === dvLocalID)) {
+        dvSelectedID = dvLocalID;
+      } else if (active.length) {
+        dvSelectedID = active[0].id;
+      } else if (dvDevices.length) {
+        dvSelectedID = dvDevices[0].id;
+      } else {
+        dvSelectedID = '';
+      }
+    }
+    renderDvSidebar();
+    if (!dvSelectedID) {
+      dvDetail = null;
+      $('dvWorkbench').innerHTML = '<div class="card">' + empty('还没有登记任何设备。') + '</div>';
+      return;
+    }
+    await loadDvDetail(dvSelectedID, false);
+  } catch (e) {
+    if (seq !== dvLoadSeq) return;
+    $('dvDeviceList').innerHTML = '<div class="dv-side-title">设备列表</div>' + err('读取设备失败：' + e.message);
+    $('dvWorkbench').innerHTML = '';
+  }
+}
+
+function renderDvSidebar() {
+  const el = $('dvDeviceList');
+  if (!dvDevices.length) {
+    el.innerHTML = '<div class="dv-side-title">设备列表</div>' + empty('暂无设备');
+    return;
+  }
+  const active = dvDevices.filter((x) => !x.revoked);
+  const revoked = dvDevices.filter((x) => x.revoked);
+  const reqVer = dvDetail && dvDetail.required_version ? dvDetail.required_version : '';
+
+  const buildItem = (x) => {
+    const on = x.id === dvSelectedID;
+    const isLocal = dvLocalID && x.id === dvLocalID;
+    const dotCls = x.revoked ? 'bad' : (x.online ? 'ok' : '');
+    const kindText = x.kind === 'mine' ? '我的' : '只接收';
+    let badge = '';
+    if (x.revoked) badge = '<span class="tag bad">已吊销</span>';
+    else if (reqVer && x.reported_version && x.reported_version !== reqVer) badge = '<span class="tag bad">需更新</span>';
+    else if (x.drift > 0) badge = '<span class="tag warn">差异 ' + esc(x.drift) + '</span>';
+    else if (x.too_old > 0) badge = '<span class="tag bad">待升级 ' + esc(x.too_old) + '</span>';
+
+    return '<button type="button" class="dv-item' + (on ? ' on' : '') + (x.revoked ? ' revoked' : '') +
+      '" data-dv-pick="' + esc(x.id) + '">' +
+      '<div class="dv-item-top"><span class="dv-dot ' + dotCls + '"></span>' +
+      '<span class="dv-item-name">' + esc(x.name || x.id) + '</span>' +
+      (isLocal ? '<span class="tag">本机</span>' : '') + '</div>' +
+      '<div class="dv-item-meta"><span>' + esc(x.os || '?') + '/' + esc(x.arch || '?') + '</span>' +
+      '<span>' + esc(kindText) + '</span>' + badge + '</div></button>';
+  };
+
+  let html = '<div class="dv-side-title">活跃设备（' + esc(active.length) + '）</div>';
+  html += active.length ? active.map(buildItem).join('') : empty('没有活跃设备');
+  if (revoked.length) {
+    html += '<div class="dv-divider">已吊销（' + esc(revoked.length) + '）</div>';
+    html += revoked.map(buildItem).join('');
+  }
+  el.innerHTML = html;
+  el.querySelectorAll('[data-dv-pick]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.dvPick;
+      if (id === dvSelectedID && dvDetail) return;
+      dvSelectedID = id;
+      dvBundleEditor = null;
+      renderDvSidebar();
+      loadDvDetail(id, false);
+    });
+  });
+}
+
+async function loadDvDetail(deviceID, quiet) {
+  const box = $('dvWorkbench');
+  if (!quiet) box.innerHTML = '<div class="card">' + empty('正在读取设备详情…') + '</div>';
+  try {
+    const detail = await api('device_detail', { device_id: deviceID });
+    if (dvSelectedID !== deviceID) return;
+    dvDetail = detail;
+    const idx = dvDevices.findIndex((x) => x.id === detail.device.id);
+    if (idx >= 0) dvDevices[idx] = detail.device;
+    renderDvSidebar();
+    renderDvMain();
+  } catch (e) {
+    if (dvSelectedID !== deviceID) return;
+    box.innerHTML = '<div class="card">' + err('读取设备详情失败：' + e.message) + '</div>';
+  }
+}
+
+function dvStatusTag(status) {
+  const text = { landed: '已落地', drift: '待重发', pending: '待同步', rejected: '被拒', too_old: '代理过旧', render_error: '渲染失败' };
+  const cls = { landed: 'ok', drift: 'warn', pending: 'warn', rejected: 'bad', too_old: 'bad', render_error: 'bad' };
+  return '<span class="tag ' + (cls[status] || '') + '">' + esc(text[status] || status) + '</span>';
+}
+
+function dvGrantStatus(p, deviceOnline) {
+  const g = p.cloud_grant || null;
+  const ls = p.local_state || null;
+  if (ls && ls.error) {
+    return { label: '目录校验失败', cls: 'bad', note: ls.error, noteCls: 'bad' };
+  }
+  if (g && g.mode === 'revoked') {
+    if (ls && ls.authorized) {
+      return {
+        label: '撤销下发中',
+        cls: 'warn',
+        note: deviceOnline ? '等待设备下次对账后移除本机授权。' : '设备当前离线，上线后自动移除本机授权。',
+        noteCls: 'warn'
+      };
+    }
+    return { label: '未授权', cls: '', note: '已撤销远程授权。', noteCls: '' };
+  }
+  if (ls && ls.authorized) {
+    const same = sameDvPath(ls.path, p.path);
+    if (!same) {
+      return {
+        label: '授权路径不一致',
+        cls: 'warn',
+        note: '本机已授权路径为 ' + ls.path + '，与云端路径不同。',
+        noteCls: 'warn'
+      };
+    }
+    const scopeText = ls.external_scope === 'skills-and-rules' ? ' · Skill / Rule' :
+      ls.external_scope === 'skills' ? ' · 仅 Skill' : '';
+    if (g && g.mode === 'authorized' && (g.external_scope || '') !== (ls.external_scope || '')) {
+      return {
+        label: '授权范围下发中',
+        cls: 'warn',
+        note: '当前生效：' + (ls.external_scope || '主目录内') + '；等待应用新范围。',
+        noteCls: 'warn'
+      };
+    }
+    return { label: '已授权生效' + scopeText, cls: 'ok', note: '', noteCls: '' };
+  }
+  if (g && g.mode === 'authorized') {
+    return {
+      label: '授权下发中',
+      cls: 'warn',
+      note: deviceOnline ? '指令已下发，等待设备确认目录并上报结果。' : '设备当前离线，上线后自动校验并授权。',
+      noteCls: 'warn'
+    };
+  }
+  return { label: '未授权', cls: '', note: '授权前不会向该目录同步项目资产。', noteCls: '' };
+}
+
+function sameDvPath(a, b) {
+  return projectPathKey(a || '') === projectPathKey(b || '');
+}
+
+function dvLooksOutsideHome(path, homeDir) {
+  if (!path || !homeDir) return null;
+  const p = projectPathKey(path).replace(/\/+$/, '');
+  const h = projectPathKey(homeDir).replace(/\/+$/, '');
+  return !(p === h || p.startsWith(h + '/'));
+}
+
+function renderDvMain() {
+  const d = dvDetail;
+  if (!d) return;
+  const dev = d.device;
+  const isLocal = dvLocalID && dev.id === dvLocalID;
+  const reqVer = d.required_version || '';
+  const aligned = dev.reported_version && reqVer ? dev.reported_version === reqVer : null;
+  const kindText = dev.kind === 'mine' ? '我的设备' : '只接收设备';
+  const stateTag = dev.revoked ? '<span class="tag bad">已吊销</span>'
+    : (dev.online ? '<span class="tag ok">在线</span>' : '<span class="tag warn">离线</span>');
+  const alignTag = aligned === null ? '—' : (aligned ? '<span class="ok">已对齐</span>' : '<span class="bad">需更新（要求 ' + esc(reqVer) + '）</span>');
+  const driftVal = dev.drift > 0 ? '<span class="warn">' + esc(dev.drift) + ' 条</span>' : '<span class="ok">0</span>';
+
+  let headerOps = '<button type="button" class="act" data-dv-op="rename">重命名</button>';
+  if (!dev.revoked) {
+    const nextKindLabel = dev.kind === 'mine' ? '改为只接收' : '改为我的设备';
+    headerOps += ' <button type="button" class="act" data-dv-op="kind">' + nextKindLabel + '</button>';
+    if (!isLocal) {
+      headerOps += ' <button type="button" class="danger" data-dv-op="revoke">吊销</button>';
+    }
+  }
+
+  let notices = '';
+  if (!dev.revoked && !dev.online) {
+    notices += '<div class="banner">该设备当前离线。订阅与远程授权改动会先保存到云端，设备上线后自动同步生效。</div>';
+  }
+  if (!dev.revoked && aligned === false) {
+    notices += '<div class="banner bad">该设备版本（' + esc(dev.reported_version) + '）低于要求版本（' + esc(reqVer) + '），对齐前不会接收下发。</div>';
+  }
+  if (dev.needs_reenroll) {
+    notices += '<div class="banner bad">该设备证书来自已重建前的旧 CA，需要在该设备上重新登记。</div>';
+  }
+
+  const issueCount = (d.items || []).filter((x) => x.status !== 'landed').length;
+  const usedSecCount = (d.secrets || []).filter((x) => x.used_by_device || x.missing).length;
+
+  let html = '<div class="card">' +
+    '<div class="dv-card-head"><div>' +
+    '<h3 class="dv-title">' + esc(dev.name || '（未命名）') + ' ' + stateTag +
+    (isLocal ? ' <span class="tag">当前本机</span>' : '') + '</h3>' +
+    '<div class="mono" style="color:var(--mut);margin-top:2px">' + esc(dev.id) + '</div></div>' +
+    '<div class="toolbar" style="margin:0">' + headerOps + '</div></div>' +
+    '<div class="dv-meta-grid">' +
+    '<div class="dv-kv"><span class="k">设备类型</span><span class="v">' + esc(kindText) + '</span></div>' +
+    '<div class="dv-kv"><span class="k">平台</span><span class="v">' + esc((dev.os || '?') + ' / ' + (dev.arch || '?')) + '</span></div>' +
+    '<div class="dv-kv"><span class="k">代理版本 / 对齐</span><span class="v">' + esc(dev.reported_version || '—') + ' · ' + alignTag + '</span></div>' +
+    '<div class="dv-kv"><span class="k">落点差异</span><span class="v">' + driftVal + (dev.too_old > 0 ? ' <span class="tag bad">' + esc(dev.too_old) + ' 待升级</span>' : '') + '</span></div>' +
+    '<div class="dv-kv"><span class="k">最近在线</span><span class="v">' + esc(when(dev.last_seen)) + '</span></div>' +
+    '<div class="dv-kv"><span class="k">用户主目录</span><span class="v">' + esc(dev.home_dir || '尚未上报') + '</span></div>' +
+    '</div></div>';
+
+  html += notices;
+  html += '<div class="dv-subnav" role="tablist">' +
+    '<button type="button" data-dv-tab="assets" class="' + (dvSubTab === 'assets' ? 'on' : '') + '">资产与订阅' + (issueCount ? '（' + esc(issueCount) + '）' : '') + '</button>' +
+    '<button type="button" data-dv-tab="secrets" class="' + (dvSubTab === 'secrets' ? 'on' : '') + '">密钥（' + esc(usedSecCount) + '）</button>' +
+    '<button type="button" data-dv-tab="status" class="' + (dvSubTab === 'status' ? 'on' : '') + '">状态与日志</button>' +
+    '</div>';
+  html += '<div id="dvTabBody"></div>';
+
+  const box = $('dvWorkbench');
+  box.innerHTML = html;
+
+  box.querySelectorAll('[data-dv-op]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (btn.dataset.dvOp === 'rename') dvRenameDevice(dev);
+      if (btn.dataset.dvOp === 'kind') dvSetDeviceKind(dev);
+      if (btn.dataset.dvOp === 'revoke') dvRevokeDevice(dev);
+    });
+  });
+  box.querySelectorAll('[data-dv-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      dvSubTab = btn.dataset.dvTab;
+      renderDvMain();
+    });
+  });
+
+  if (dvSubTab === 'assets') renderDvAssetsTab();
+  if (dvSubTab === 'secrets') renderDvSecretsTab();
+  if (dvSubTab === 'status') renderDvStatusTab();
+}
+
+function renderDvAssetsTab() {
+  const d = dvDetail;
+  const dev = d.device;
+  const body = $('dvTabBody');
+  const userBundles = d.user_bundles || [];
+  const projList = d.projects || [];
+  const items = d.items || [];
+
+  let userHTML = '<div class="card"><div class="dv-sec-head"><h3>全局资产（用户平面订阅）</h3>' +
+    '<div class="toolbar" style="margin:0">' +
+    (dev.revoked ? '' : '<button type="button" class="pri" id="dvEditUserSubsBtn">调整全局订阅</button> ') +
+    '<button type="button" class="act" id="dvNewBundleBtn">新建 bundle</button>' +
+    '</div></div>';
+  if (!userBundles.length) {
+    userHTML += empty('还没有用户平面 bundle。');
+  } else {
+    userHTML += '<table><thead><tr><th>Bundle</th><th>订阅</th><th>条目</th><th>引用密钥</th><th></th></tr></thead><tbody>';
+    for (const b of userBundles) {
+      const secText = (b.secret_names || []).join('、');
+      userHTML += '<tr><td class="mono">' + esc(b.name) +
+        (b.mirror ? ' <span class="tag">第三方 · 只读</span>' : '') + '</td>' +
+        '<td>' + (b.subscribed ? '<span class="tag ok">已订阅</span>' : '<span class="tag">未订阅</span>') + '</td>' +
+        '<td>' + esc(b.items || 0) + '</td>' +
+        '<td class="mono">' + esc(secText || '—') + '</td>' +
+        '<td class="nowrap"><button type="button" class="act" data-dv-open-bundle="' + esc(b.name) + '">浏览/编辑</button></td></tr>';
+    }
+    userHTML += '</tbody></table>';
+  }
+  userHTML += '</div>';
+
+  const bundleCardHTML = '<div id="dvBundleCard"></div>';
+
+  let projHTML = '<div class="card"><div class="dv-sec-head"><h3>设备项目与目录授权（项目平面）</h3>' +
+    (dev.revoked ? '' : '<button type="button" class="pri" id="dvAddProjBtn">在该设备上新增项目</button>') +
+    '</div>';
+  if (!projList.length) {
+    projHTML += empty('这台设备还没有登记项目。');
+  } else {
+    for (const [i, p] of projList.entries()) {
+      const st = dvGrantStatus(p, dev.online);
+      const bundlesText = (p.bundles || []).join('、') || '未订阅';
+      const ls = p.local_state || null;
+      const g = p.cloud_grant || null;
+      const authLabel = (ls && ls.authorized) || (g && g.mode === 'authorized') ? '调整授权范围' : '授权目录';
+      let ops = '';
+      if (!dev.revoked) {
+        ops += '<button type="button" class="pri" data-dv-proj-act="auth" data-idx="' + i + '">' + authLabel + '</button> ';
+        ops += '<button type="button" class="act" data-dv-proj-act="subs" data-idx="' + i + '">调整订阅</button> ';
+        if ((ls && ls.authorized) || (g && g.mode === 'authorized')) {
+          ops += '<button type="button" class="danger" data-dv-proj-act="unauth" data-idx="' + i + '">撤销授权</button> ';
+        }
+      }
+      ops += '<button type="button" class="danger" data-dv-proj-act="del" data-idx="' + i + '">删除项目</button>';
+      projHTML += '<div class="dv-proj">' +
+        '<div class="dv-proj-head"><span class="dv-proj-name">' + esc(p.name || p.id) + '</span>' +
+        '<span class="tag ' + st.cls + '">' + esc(st.label) + '</span></div>' +
+        '<div class="mono" style="font-size:12px;color:var(--mut);word-break:break-all">' + esc(p.path) + '</div>' +
+        '<div class="dv-note">云端订阅：<span class="mono">' + esc(bundlesText) + '</span></div>' +
+        (st.note ? '<div class="dv-note ' + st.noteCls + '">' + esc(st.note) + '</div>' : '') +
+        '<div class="toolbar">' + ops + '</div></div>';
+    }
+  }
+  projHTML += '</div>';
+
+  const filtered = items.filter((it) => {
+    if (dvItemFilter === 'issues') return it.status !== 'landed';
+    if (dvItemFilter === 'user') return it.plane === 'user';
+    if (dvItemFilter === 'project') return it.plane === 'project';
+    return true;
+  });
+
+  let itemsHTML = '<div class="card"><div class="dv-sec-head"><h3>该设备落盘明细（' + esc(filtered.length) + '/' + esc(items.length) + '）</h3>' +
+    '<div class="dv-filters">' +
+    '<button type="button" class="act' + (dvItemFilter === 'all' ? ' on' : '') + '" data-dv-flt="all">全部</button>' +
+    '<button type="button" class="act' + (dvItemFilter === 'issues' ? ' on' : '') + '" data-dv-flt="issues">异常与待处理</button>' +
+    '<button type="button" class="act' + (dvItemFilter === 'user' ? ' on' : '') + '" data-dv-flt="user">用户平面</button>' +
+    '<button type="button" class="act' + (dvItemFilter === 'project' ? ' on' : '') + '" data-dv-flt="project">项目平面</button>' +
+    '</div></div>';
+  if (!filtered.length) {
+    itemsHTML += empty(items.length ? '当前筛选下没有条目。' : '当前没有渲染到该设备的资产条目。');
+  } else {
+    itemsHTML += '<table><thead><tr><th>条目</th><th>类型</th><th>落点</th><th>状态</th><th>说明</th></tr></thead><tbody>';
+    for (const it of filtered) {
+      const paths = (it.paths || []).map((p) => '<span class="pathline">' + esc(p) + '</span>').join('');
+      itemsHTML += '<tr><td><div class="mono">' + esc(it.bundle || '—') + '</div>' +
+        '<div class="mono" style="color:var(--mut)">' + esc(it.path || it.id) + '</div></td>' +
+        '<td class="nowrap">' + esc(it.kind || '—') + (it.secret ? ' <span class="tag warn">含密钥</span>' : '') + '</td>' +
+        '<td class="mono paths">' + (paths || '—') + '</td>' +
+        '<td class="nowrap">' + dvStatusTag(it.status) + '</td>' +
+        '<td>' + esc(it.reason || (it.applied_at ? when(it.applied_at) : '—')) + '</td></tr>';
+    }
+    itemsHTML += '</tbody></table>';
+  }
+  itemsHTML += '</div>';
+
+  body.innerHTML = userHTML + bundleCardHTML + projHTML + itemsHTML;
+
+  const editUserBtn = $('dvEditUserSubsBtn');
+  if (editUserBtn) editUserBtn.addEventListener('click', () => dvEditUserSubs(dev, userBundles));
+  $('dvNewBundleBtn').addEventListener('click', () => dvNewBundle());
+  body.querySelectorAll('[data-dv-open-bundle]').forEach((btn) => {
+    btn.addEventListener('click', () => dvOpenBundle(btn.dataset.dvOpenBundle));
+  });
+  const addProjBtn = $('dvAddProjBtn');
+  if (addProjBtn) addProjBtn.addEventListener('click', () => dvAddProject(dev));
+  body.querySelectorAll('[data-dv-proj-act]').forEach((btn) => {
+    const p = projList[Number(btn.dataset.idx)];
+    btn.addEventListener('click', () => {
+      const act = btn.dataset.dvProjAct;
+      if (act === 'auth') dvAuthorizeProject(p, dev);
+      if (act === 'subs') dvEditProjectSubs(p);
+      if (act === 'unauth') dvRevokeProjectGrant(p, dev);
+      if (act === 'del') dvDeleteProject(p, dev);
+    });
+  });
+  body.querySelectorAll('[data-dv-flt]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      dvItemFilter = btn.dataset.dvFlt;
+      renderDvAssetsTab();
+    });
+  });
+
+  if (dvBundleEditor) renderDvBundleCard();
+}
+
+async function dvOpenBundle(name) {
+  try {
+    const a = await api('read_asset', { bundle: name });
+    dvBundleEditor = { bundle: name, asset: a, selectedPath: '' };
+    if ((a.files || []).length) dvBundleEditor.selectedPath = a.files[0].path;
+    else if (a.manifest) dvBundleEditor.selectedPath = 'manifest.yaml';
+    renderDvBundleCard();
+  } catch (e) {
+    dvBundleEditor = null;
+    const slot = $('dvBundleCard');
+    if (slot) slot.innerHTML = '<div class="card">' + err('读取 bundle 失败：' + e.message) + '</div>';
+  }
+}
+
+function renderDvBundleCard() {
+  const slot = $('dvBundleCard');
+  if (!slot || !dvBundleEditor) return;
+  const a = dvBundleEditor.asset;
+  const name = dvBundleEditor.bundle;
+  const isMirror = !!a.mirror;
+  let itemRows = '';
+  if ((a.items || []).length) {
+    itemRows = '<table><thead><tr><th>条目</th><th>类型</th><th>路径</th></tr></thead><tbody>' +
+      a.items.map((it) => '<tr><td class="mono">' + esc(it.name) + '</td><td>' + esc(it.kind) + '</td><td class="mono">' + esc(it.path) + '</td></tr>').join('') +
+      '</tbody></table>';
+  }
+  let opts = (a.files || []).map((f) => '<option value="' + esc(f.path) + '">' + esc(f.path) + '</option>').join('');
+  if (a.manifest) opts += '<option value="manifest.yaml">manifest.yaml（声明）</option>';
+  slot.innerHTML = '<div class="card">' +
+    '<div class="dv-sec-head"><h3>Bundle：' + esc(name) + '（' + esc(bundleScopeLabel(a.scope)) + '）</h3>' +
+    '<button type="button" class="act" id="dvBundleClose">收起</button></div>' +
+    (isMirror ? '<p class="sub">第三方只读镜像：' + esc(a.mirror.repository) + ' @ ' + esc(a.mirror.commit) + '</p>' : '') +
+    itemRows +
+    '<label for="dvBundleFile">文件</label>' +
+    '<div class="toolbar" style="margin:0 0 6px"><select id="dvBundleFile" style="flex:1">' + opts + '</select>' +
+    (isMirror ? '' : ' <button type="button" class="act" id="dvBundleAddFile">新增文件</button> <button type="button" class="act" id="dvBundleAddCred">新增受控文件</button>') +
+    '</div>' +
+    '<label for="dvBundleContent">内容</label><textarea id="dvBundleContent"' + (isMirror ? ' readonly' : '') + '></textarea>' +
+    (isMirror ? '' : '<label for="dvBundleMsg">提交说明</label><input id="dvBundleMsg" placeholder="例如：调整配置内容">' +
+      '<div class="toolbar" style="margin-top:12px"><button type="button" class="pri" id="dvBundleSave">保存并下发</button></div>') +
+    '</div>';
+
+  const sel = $('dvBundleFile');
+  if (dvBundleEditor.selectedPath) sel.value = dvBundleEditor.selectedPath;
+  const fill = () => {
+    const p = sel.value;
+    dvBundleEditor.selectedPath = p;
+    if (p === 'manifest.yaml') $('dvBundleContent').value = decode(a.manifest);
+    else {
+      const f = (a.files || []).find((x) => x.path === p);
+      $('dvBundleContent').value = f ? decode(f.content) : '';
+    }
+  };
+  fill();
+  sel.addEventListener('change', fill);
+  $('dvBundleClose').addEventListener('click', () => {
+    dvBundleEditor = null;
+    slot.innerHTML = '';
+  });
+  if (!isMirror) {
+    $('dvBundleAddFile').addEventListener('click', () => dvAddBundleFile());
+    $('dvBundleAddCred').addEventListener('click', () => dvAddBundleFileItem());
+    $('dvBundleSave').addEventListener('click', () => dvSaveBundleFile());
+  }
+}
+
+function renderDvSecretsTab() {
+  const d = dvDetail;
+  const list = d.secrets || [];
+  const used = list.filter((x) => x.used_by_device || x.missing);
+  const others = list.filter((x) => !x.used_by_device && !x.missing);
+  const body = $('dvTabBody');
+
+  const tableFor = (rows) => {
+    let h = '<table><thead><tr><th>名称</th><th>状态</th><th>说明</th><th>引用</th><th></th></tr></thead><tbody>';
+    for (const s of rows) {
+      let badge = '';
+      if (s.missing) badge = '<span class="tag bad">缺失</span>';
+      else if (s.needs_rotation) badge = '<span class="tag bad">待轮换</span>';
+      else if (s.delivered) badge = '<span class="tag ok">已下发</span>';
+      else badge = '<span class="tag warn">未下发</span>';
+      const refs = (s.device_refs && s.device_refs.length ? s.device_refs : (s.all_refs || []))
+        .map((r) => r.bundle + '/' + r.item).join('、');
+      let ops = '';
+      if (s.missing) {
+        ops = '<button type="button" class="pri" data-dv-sec-act="create" data-sec="' + esc(s.name) + '">创建</button>';
+      } else {
+        ops = '<button type="button" class="act" data-dv-sec-act="reveal" data-sec="' + esc(s.name) + '">查看</button> ' +
+          '<button type="button" class="act" data-dv-sec-act="edit" data-sec="' + esc(s.name) + '" data-notes="' + esc(s.notes || '') + '">改值</button> ' +
+          '<button type="button" class="danger" data-dv-sec-act="del" data-sec="' + esc(s.name) + '">删除</button>';
+      }
+      h += '<tr><td class="mono">' + esc(s.name) + '</td><td class="nowrap">' + badge + '</td>' +
+        '<td>' + esc(s.notes || '—') + '</td><td class="mono">' + esc(refs || '—') + '</td>' +
+        '<td class="nowrap">' + ops + '</td></tr>';
+    }
+    return h + '</tbody></table>';
+  };
+
+  let html = '<div class="card"><div class="dv-sec-head"><h3>该设备使用的密钥（' + esc(used.length) + '）</h3>' +
+    '<button type="button" class="pri" id="dvAddSecretBtn">新增密钥</button></div>' +
+    (used.length ? tableFor(used) : empty('这台设备当前订阅的资产没有引用密钥。')) + '</div>';
+  if (others.length) {
+    html += '<div class="card"><details><summary style="cursor:pointer;font-size:13px;color:var(--mut)">仓库中其他密钥（' +
+      esc(others.length) + '）</summary><div style="margin-top:12px">' + tableFor(others) + '</div></details></div>';
+  }
+  html += '<div id="dvPlainCard"></div>';
+  body.innerHTML = html;
+
+  $('dvAddSecretBtn').addEventListener('click', () => dvOpenSecretForm(''));
+  body.querySelectorAll('[data-dv-sec-act]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const act = btn.dataset.dvSecAct;
+      const name = btn.dataset.sec;
+      const notes = btn.dataset.notes || '';
+      if (act === 'create') dvOpenSecretForm(name);
+      if (act === 'reveal') dvRevealSecret(name);
+      if (act === 'edit') dvEditSecret(name, notes);
+      if (act === 'del') dvDeleteSecret(name);
+    });
+  });
+}
+
+function renderDvStatusTab() {
+  const d = dvDetail;
+  const dev = d.device;
+  const body = $('dvTabBody');
+
+  let info = '<div class="card"><h3>设备运行信息</h3>' +
+    row('设备 ID', dev.id) +
+    row('登记时间', when(dev.registered_at)) +
+    row('证书到期', when(dev.cert_not_after)) +
+    row('用户主目录', dev.home_dir || '尚未上报') +
+    row('支持额外落点根', (dev.roots || []).join('、') || '无') +
+    '</div>';
+
+  let alertsHTML = '';
+  if ((d.render_alerts || []).length) {
+    alertsHTML = '<div class="card"><h3>渲染告警</h3>' +
+      d.render_alerts.map((a) => '<div class="row"><span class="v bad" style="text-align:left">' + esc(a) + '</span></div>').join('') +
+      '</div>';
+  }
+
+  const credHTML = '<div class="card"><h3>该设备凭据落点（ssh / files / secrets）</h3>' + credSlotsTable([dev]) + '</div>';
+
+  const ovs = d.overrides || [];
+  let ovHTML = '<div class="card"><h3>该设备本地改动覆盖记录</h3>';
+  if (!ovs.length) {
+    ovHTML += empty('这台设备没有本地改动覆盖记录。');
+  } else {
+    ovHTML += '<table><thead><tr><th>条目</th><th>落点</th><th>发现时间</th></tr></thead><tbody>' +
+      ovs.map((x) => {
+        const paths = (x.paths || []).map((p) => '<span class="pathline">' + esc(p) + '</span>').join('');
+        return '<tr><td class="mono">' + esc(x.id) + '</td><td class="mono paths">' + paths + '</td><td class="nowrap">' + esc(when(x.detected_at)) + '</td></tr>';
+      }).join('') +
+      '</tbody></table>';
+  }
+  ovHTML += '</div>';
+
+  body.innerHTML = info + alertsHTML + credHTML + ovHTML;
+}
+
+// ---------- 设备视角写操作（全部经过 confirmDo 二次确认） ----------
+
+function dvRenameDevice(dev) {
+  confirmDo('重命名设备', '修改设备 ' + dev.id + ' 的显示名称。', async () => {
+    const name = ($('cfDvName').value || '').trim();
+    if (!name) throw new Error('设备名不能为空');
+    await api('rename_device', { device_id: dev.id, name: name });
+    await loadDvDetail(dev.id, false);
+  }, {
+    okText: '保存',
+    extraHTML: '<label for="cfDvName">新名称</label><input id="cfDvName" value="' + esc(dev.name || '') + '">'
+  });
+}
+
+function dvSetDeviceKind(dev) {
+  const next = dev.kind === 'mine' ? 'receiver' : 'mine';
+  const text = next === 'mine' ? '我的设备' : '只接收设备';
+  confirmDo('修改设备类型', '把「' + (dev.name || dev.id) + '」改为' + text + '？', async () => {
+    await api('set_device_kind', { device_id: dev.id, kind: next });
+    await loadDvDetail(dev.id, false);
+  });
+}
+
+function dvRevokeDevice(dev) {
+  confirmDo('吊销设备', '吊销「' + (dev.name || dev.id) + '」后立即生效，不可撤销。它曾拿到过的密钥会进入轮换清单。', async () => {
+    await api('revoke_device', { device_id: dev.id, reason: '在设备视角吊销' });
+    await loadDeviceView(true);
+  }, { danger: true, okText: '吊销' });
+}
+
+function dvEditUserSubs(dev, userBundles) {
+  const all = (userBundles || []).map((b) => b.name);
+  if (!all.length) return;
+  let extra = '<label>勾选「' + esc(dev.name || dev.id) + '」要订阅的全局 bundle</label>';
+  for (const b of userBundles) {
+    extra += '<div class="row"><span class="k mono">' + esc(b.name) + '</span>' +
+      '<input type="checkbox" id="dvSub-' + esc(b.name) + '"' + (b.subscribed ? ' checked' : '') + ' style="width:auto"></div>';
+  }
+  confirmDo('调整全局订阅', '取消订阅会在设备下次同步时清理未被修改的托管副本。', async () => {
+    const picked = all.filter((n) => $('dvSub-' + n).checked);
+    await api('set_subscriptions', { device_id: dev.id, bundles: picked });
+    await loadDvDetail(dev.id, false);
+  }, { okText: '保存', extraHTML: extra });
+}
+
+function dvNewBundle() {
+  confirmDo('新建 bundle', '新建后可在当前设备视角订阅并编辑文件。', async () => {
+    const name = ($('cfDvBundleName').value || '').trim();
+    const scope = $('cfDvBundleScope').value;
+    if (!name) throw new Error('名称不能为空');
+    if (!scope) throw new Error('请选择分发平面');
+    await api('write_asset', {
+      bundle: name,
+      scope: scope,
+      items: [],
+      manifest: encode('name: ' + name + '\nitems: []\n'),
+      message: '新建 bundle ' + name
+    });
+    await loadDvDetail(dvSelectedID, false);
+    await dvOpenBundle(name);
+  }, {
+    okText: '创建',
+    extraHTML: '<label for="cfDvBundleName">bundle 名</label><input id="cfDvBundleName" placeholder="例如 work-skills">' +
+      bundleScopeSelect('cfDvBundleScope', '')
+  });
+}
+
+function dvAddBundleFile() {
+  if (!dvBundleEditor) return;
+  confirmDo('新增文件', '添加后点「保存并下发」才会写入云端。', async () => {
+    const p = ($('cfDvNewPath').value || '').trim();
+    if (!p) throw new Error('路径不能为空');
+    if ((dvBundleEditor.asset.files || []).some((f) => f.path === p)) throw new Error('这个路径已经存在');
+    dvBundleEditor.asset.files = (dvBundleEditor.asset.files || []).concat([{ path: p, content: '' }]);
+    dvBundleEditor.selectedPath = p;
+    renderDvBundleCard();
+  }, {
+    okText: '添加',
+    extraHTML: '<label for="cfDvNewPath">文件路径</label><input id="cfDvNewPath" placeholder="例如 demo/SKILL.md">'
+  });
+}
+
+function dvAddBundleFileItem() {
+  if (!dvBundleEditor) return;
+  const a = dvBundleEditor.asset;
+  const bundle = dvBundleEditor.bundle;
+  confirmDo('新增受控文件', '含密钥的文件只写密钥名占位符，明文放在密钥页。写入会立刻下发。', async () => {
+    const root = $('cfDvFiRoot').value;
+    const target = ($('cfDvFiTarget').value || '').trim();
+    const secret = ($('cfDvFiSecret').value || '').trim();
+    const content = $('cfDvFiContent').value || '';
+    if (!target) throw new Error('目标路径不能为空');
+    if (!secret && !content) throw new Error('需要填密钥名或内容');
+    const name = (root + '-' + target).toLowerCase().replace(/[^a-z0-9._-]+/g, '-').slice(0, 64);
+    const path = 'files/' + root + '/' + target;
+    if ((a.files || []).some((f) => f.path === path)) throw new Error('这个落点已经存在');
+    let manifest = decode(a.manifest) || ('name: ' + bundle + '\nitems: []\n');
+    manifest = manifest.replace(/^items:\s*\[\]\s*$/m, 'items:');
+    if (!/\n$/.test(manifest)) manifest += '\n';
+    const plane = root === 'secrets' ? 'project' : 'user';
+    manifest += '  - kind: file\n    path: ' + path + '\n    name: ' + name +
+      '\n    planes: [' + plane + ']\n    root: ' + root + '\n    target: ' + target + '\n' +
+      (root === 'ssh' && target === 'config' ? '    format: managed_block\n' : '');
+    const files = (a.files || []).map((f) => ({ path: f.path, content: f.content, executable: !!f.executable }));
+    files.push({ path: path, content: encode(secret ? '{{secret:' + secret + '}}' : content) });
+    await api('write_asset', {
+      bundle: bundle,
+      items: files,
+      manifest: encode(manifest),
+      message: '设备视角新增受控文件 ' + root + '/' + target
+    });
+    await dvOpenBundle(bundle);
+    await loadDvDetail(dvSelectedID, true);
+  }, {
+    okText: '写入并下发',
+    extraHTML: '<label for="cfDvFiRoot">落点根</label><select id="cfDvFiRoot"><option value="ssh">ssh（~/.ssh）</option>' +
+      '<option value="files">files（~/.dec/files）</option><option value="secrets">secrets（项目 .secrets）</option></select>' +
+      '<label for="cfDvFiTarget">目标路径</label><input id="cfDvFiTarget" placeholder="例如 dec_github 或 token.json">' +
+      '<label for="cfDvFiSecret">密钥名（可选）</label><input id="cfDvFiSecret" placeholder="例如 ssh-dec-github">' +
+      '<label for="cfDvFiContent">内容（不含密钥时填）</label><textarea id="cfDvFiContent"></textarea>'
+  });
+}
+
+function dvSaveBundleFile() {
+  if (!dvBundleEditor) return;
+  const bundle = dvBundleEditor.bundle;
+  const a = dvBundleEditor.asset;
+  const path = $('dvBundleFile').value;
+  const text = $('dvBundleContent').value;
+  const msg = ($('dvBundleMsg').value || '').trim();
+  const files = (a.files || []).map((f) => ({
+    path: f.path,
+    content: f.path === path ? encode(text) : f.content,
+    executable: !!f.executable
+  }));
+  if (!files.some((f) => f.path === path) && path !== 'manifest.yaml') {
+    files.push({ path: path, content: encode(text) });
+  }
+  const manifestRaw = path === 'manifest.yaml' ? (text ? encode(text) : '') : (a.manifest || '');
+  confirmDo('写入资产', '把 ' + bundle + ' / ' + path + ' 写回云端并立即下发？', async () => {
+    await api('write_asset', {
+      bundle: bundle,
+      items: files,
+      manifest: manifestRaw || null,
+      message: msg || ('设备视角修改 ' + path)
+    });
+    await dvOpenBundle(bundle);
+    await loadDvDetail(dvSelectedID, true);
+  }, { okText: '写入并下发' });
+}
+
+function dvAddProject(dev) {
+  const projBundles = (dvDetail && dvDetail.project_bundles) || [];
+  const bundleBoxes = projBundles.length
+    ? projBundles.map((b, i) => '<div class="row"><label for="cfDvPB-' + i + '">' + esc(b.name) +
+      '</label><input type="checkbox" id="cfDvPB-' + i + '" value="' + esc(b.name) + '" style="width:auto"></div>').join('')
+    : '<p class="sub" style="margin:4px 0">暂无项目平面 bundle，可稍后订阅。</p>';
+  confirmDo('在该设备上新增项目', '为「' + (dev.name || dev.id) + '」登记项目，并可同时远程下发目录授权。', async () => {
+    const name = ($('cfDvProjName').value || '').trim();
+    const path = ($('cfDvProjPath').value || '').trim();
+    if (!name || !path) throw new Error('项目名和绝对路径都必须填写');
+    const authMode = $('cfDvProjAuth').value;
+    const picked = [];
+    for (const [i, b] of projBundles.entries()) {
+      const box = $('cfDvPB-' + i);
+      if (box && box.checked) picked.push(b.name);
+    }
+    const created = await api('put_project', { device_id: dev.id, name: name, path: path, bundles: picked });
+    if (authMode !== 'none' && created && created.id) {
+      const extScope = authMode === 'skills' ? 'skills' : authMode === 'documents' ? 'skills-and-rules' : '';
+      await api('set_project_grant', { project_id: created.id, mode: 'authorized', external_scope: extScope });
+      dvScheduleFollowUp(dev.id);
+    }
+    await loadDvDetail(dev.id, false);
+  }, {
+    okText: '创建项目',
+    extraHTML: '<label for="cfDvProjName">项目名</label><input id="cfDvProjName" placeholder="例如 my-app">' +
+      '<label for="cfDvProjPath">目标设备上的绝对路径</label><input id="cfDvProjPath" placeholder="例如 /Users/me/workspace/my-app 或 D:/code/my-app">' +
+      '<label for="cfDvProjAuth">目录授权（可立即远程下发）</label><select id="cfDvProjAuth">' +
+      '<option value="home">主目录内（直接授权）</option>' +
+      '<option value="skills">主目录外 · 仅 Skill 文档</option>' +
+      '<option value="documents">主目录外 · Skill 和 Rule 文档</option>' +
+      '<option value="none">暂不授权</option></select>' +
+      '<label>项目平面订阅</label>' + bundleBoxes
+  });
+}
+
+function dvAuthorizeProject(p, dev) {
+  const outside = dvLooksOutsideHome(p.path, dev.home_dir);
+  const curScope = (p.cloud_grant && p.cloud_grant.external_scope) || (p.local_state && p.local_state.external_scope) || '';
+  const hint = outside === true ? '检测到路径在设备主目录外，请选择允许同步的文档范围。' :
+    outside === false ? '检测到路径位于设备主目录内，选择「主目录内」即可直接授权。' :
+    '目标设备尚未上报主目录；如路径在主目录外，请显式选择文档范围。';
+  confirmDo('远程授权项目目录', '为「' + (dev.name || dev.id) + '」授权目录 ' + p.path + '。目标设备代理校验通过后会自动生效。' + hint, async () => {
+    const scope = $('cfDvGrantScope').value;
+    await api('set_project_grant', { project_id: p.id, mode: 'authorized', external_scope: scope });
+    dvScheduleFollowUp(dev.id);
+    await loadDvDetail(dev.id, false);
+  }, {
+    okText: '下发授权',
+    extraHTML: '<label for="cfDvGrantScope">授权范围</label><select id="cfDvGrantScope">' +
+      '<option value="">主目录内（完整项目资产）</option>' +
+      '<option value="skills">主目录外 · 仅 Skill 文档</option>' +
+      '<option value="skills-and-rules">主目录外 · Skill 和 Rule 文档</option></select>'
+  });
+  if (curScope) $('cfDvGrantScope').value = curScope;
+}
+
+function dvRevokeProjectGrant(p, dev) {
+  confirmDo('撤销项目目录授权', '向「' + (dev.name || dev.id) + '」下发撤销指令，停止同步 ' + p.path + '。云端项目和订阅保留，已落地文件保留。', async () => {
+    await api('set_project_grant', { project_id: p.id, mode: 'revoked' });
+    dvScheduleFollowUp(dev.id);
+    await loadDvDetail(dev.id, false);
+  }, { danger: true, okText: '撤销授权' });
+}
+
+function dvEditProjectSubs(p) {
+  const projBundles = (dvDetail && dvDetail.project_bundles) || [];
+  const cur = p.bundles || [];
+  const choices = [...new Set([...projBundles.map((b) => b.name), ...cur])];
+  const extra = choices.length
+    ? choices.map((name, i) => '<div class="row"><label for="cfDvPS-' + i + '">' + esc(name) +
+      '</label><input type="checkbox" id="cfDvPS-' + i + '"' + (cur.includes(name) ? ' checked' : '') + ' style="width:auto"></div>').join('')
+    : empty('暂无项目平面 bundle。');
+  confirmDo('调整项目订阅', '只影响项目「' + (p.name || p.id) + '」的订阅。', async () => {
+    const picked = choices.filter((_, i) => $('cfDvPS-' + i).checked);
+    await api('put_project', { id: p.id, device_id: p.device_id, name: p.name, path: p.path, bundles: picked });
+    await loadDvDetail(p.device_id, false);
+  }, { okText: '保存', extraHTML: '<label>项目平面 bundle</label>' + extra });
+}
+
+function dvDeleteProject(p, dev) {
+  confirmDo('删除云端项目', '删除项目「' + (p.name || p.id) + '」及其云端订阅。', async () => {
+    await api('delete_project', { id: p.id });
+    await loadDvDetail(dev.id, false);
+  }, { danger: true, okText: '删除' });
+}
+
+function dvRevealSecret(name) {
+  confirmDo('查看密钥明文', '读取 ' + name + ' 的明文会记入审计日志。', async () => {
+    const reason = ($('cfDvReason').value || '').trim();
+    if (!reason) throw new Error('必须填写查看理由');
+    const r = await api('read_secret', { name: name, reason: reason });
+    const box = $('dvPlainCard');
+    if (box) {
+      box.innerHTML = '<div class="card"><h3>' + esc(name) + ' 的明文</h3>' +
+        '<div class="row"><span class="k">值</span><span class="v">' + esc(r.value) + '</span></div>' +
+        '<div class="row"><span class="k">理由</span><span class="v">' + esc(reason) + '</span></div>' +
+        '<div class="toolbar" style="margin-top:12px"><button type="button" class="act" id="dvPlainClose">收起</button></div></div>';
+      $('dvPlainClose').addEventListener('click', () => { box.innerHTML = ''; });
+    }
+  }, {
+    okText: '查看',
+    extraHTML: '<label for="cfDvReason">查看理由（记入审计）</label><input id="cfDvReason" placeholder="例如：排查线上凭据">'
+  });
+}
+
+function dvOpenSecretForm(presetName) {
+  confirmDo(presetName ? '创建缺失密钥' : '新增密钥', '明文写入后立刻加密，引用它的在线设备会立即重渲染。', async () => {
+    const name = ($('cfDvSecName').value || '').trim();
+    const val = $('cfDvSecVal').value;
+    if (!name) throw new Error('名称不能为空');
+    if (!val) throw new Error('值不能为空');
+    await api('put_secret', { name: name, value: val, notes: ($('cfDvSecNotes').value || '').trim() });
+    await loadDvDetail(dvSelectedID, false);
+  }, {
+    okText: '写入并下发',
+    extraHTML: '<label for="cfDvSecName">名称</label><input id="cfDvSecName" value="' + esc(presetName || '') + '" placeholder="例如 github-token">' +
+      '<label for="cfDvSecVal">值</label><textarea id="cfDvSecVal"></textarea>' +
+      '<label for="cfDvSecNotes">说明（不含明文）</label><input id="cfDvSecNotes">'
+  });
+}
+
+function dvEditSecret(name, notes) {
+  confirmDo('修改密钥', '更新 ' + name + ' 的值并推送到引用它的设备。', async () => {
+    const val = $('cfDvSecNewVal').value;
+    if (!val) throw new Error('新值不能为空');
+    await api('put_secret', { name: name, value: val, notes: notes, message: ($('cfDvSecMsg').value || '').trim() });
+    await loadDvDetail(dvSelectedID, false);
+  }, {
+    okText: '写入并下发',
+    extraHTML: '<label for="cfDvSecNewVal">新值</label><textarea id="cfDvSecNewVal"></textarea>' +
+      '<label for="cfDvSecMsg">提交说明</label><input id="cfDvSecMsg" placeholder="例如：轮换 token">'
+  });
+}
+
+function dvDeleteSecret(name) {
+  confirmDo('删除密钥', '删除 ' + name + '。如仍被资产引用，删除会被拒绝。', async () => {
+    await api('delete_secret', { name: name, message: '设备视角删除' });
+    await loadDvDetail(dvSelectedID, false);
+  }, { danger: true, okText: '删除' });
 }
 
 // ---------- 启动 ----------

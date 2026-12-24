@@ -214,6 +214,10 @@ func (s *Server) run(r *http.Request, req *proto.Request, payload any, dev ssot.
 		return s.mRevokeDevice(req, payload, dev)
 	case proto.MethodSetDeviceKind:
 		return s.mSetDeviceKind(req, payload, dev)
+	case proto.MethodRenameDevice:
+		return s.mRenameDevice(req, payload, dev)
+	case proto.MethodDeviceDetail:
+		return s.mDeviceDetail(req, payload, dev)
 	case proto.MethodRotationList:
 		return s.mRotationList(req, payload, dev)
 
@@ -223,6 +227,8 @@ func (s *Server) run(r *http.Request, req *proto.Request, payload any, dev ssot.
 		return s.mPutProject(req, payload, dev)
 	case proto.MethodDeleteProject:
 		return s.mDeleteProject(req, payload, dev)
+	case proto.MethodSetProjectGrant:
+		return s.mSetProjectGrant(req, payload, dev)
 	case proto.MethodSetSubscriptions:
 		return s.mSetSubscriptions(req, payload, dev)
 
@@ -325,6 +331,14 @@ func requireDeviceAdmin(src proto.Source) error {
 		return fmt.Errorf("来源 %s 不能管理设备", src)
 	}
 	return nil
+}
+
+// requireMineDeviceAdmin 检查来源是管理面/CLI 且发起设备本身属于「我的设备」。
+func requireMineDeviceAdmin(src proto.Source, dev ssot.Device) error {
+	if dev.Kind != ssot.DeviceMine {
+		return fmt.Errorf("只接收设备（%s）不能执行此管理操作", dev.ID)
+	}
+	return requireDeviceAdmin(src)
 }
 
 // requireDeviceSelfOrAdmin 检查来源能否修改指定设备的订阅。

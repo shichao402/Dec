@@ -400,3 +400,67 @@ func TestAdminAddLocalProjectExternalGuidance(t *testing.T) {
 		t.Fatal("管理面样式应定义 button.pri:disabled")
 	}
 }
+
+func TestAdminDeviceViewTab(t *testing.T) {
+	l := newTestLoopback(t, LoopbackOptions{})
+	body := getPath(t, l, "/admin").Body.String()
+	for _, want := range []string{`data-page="device-view"`, `id="page-device-view"`, `id="dvDeviceList"`, `id="dvWorkbench"`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("管理面缺少设备视角元素 %s", want)
+		}
+	}
+
+	writes := map[string]string{
+		"dvRenameDevice":       "rename_device",
+		"dvSetDeviceKind":      "set_device_kind",
+		"dvRevokeDevice":       "revoke_device",
+		"dvEditUserSubs":       "set_subscriptions",
+		"dvNewBundle":          "write_asset",
+		"dvAddBundleFile":      "cfDvNewPath",
+		"dvAddBundleFileItem":  "write_asset",
+		"dvSaveBundleFile":     "write_asset",
+		"dvAddProject":         "put_project",
+		"dvAuthorizeProject":   "set_project_grant",
+		"dvRevokeProjectGrant": "set_project_grant",
+		"dvEditProjectSubs":    "put_project",
+		"dvDeleteProject":      "delete_project",
+		"dvRevealSecret":       "read_secret",
+		"dvOpenSecretForm":     "put_secret",
+		"dvEditSecret":         "put_secret",
+		"dvDeleteSecret":       "delete_secret",
+	}
+	for fn, marker := range writes {
+		fnSrc := funcBody(t, adminJS, fn)
+		if fnSrc == "" {
+			t.Fatalf("找不到函数 %s", fn)
+		}
+		if !strings.Contains(fnSrc, "confirmDo(") {
+			t.Fatalf("%s 没有走二次确认（预期包含 %s）", fn, marker)
+		}
+		if !strings.Contains(fnSrc, marker) {
+			t.Fatalf("%s 里缺少 %s", fn, marker)
+		}
+	}
+
+	secTab := funcBody(t, adminJS, "renderDvSecretsTab")
+	if strings.Contains(secTab, "read_secret") {
+		t.Fatal("设备视角密钥列表不应直接读取明文")
+	}
+	if strings.Contains(secTab, ".value") {
+		t.Fatal("设备视角密钥列表不应渲染明文值")
+	}
+	reveal := funcBody(t, adminJS, "dvRevealSecret")
+	if !strings.Contains(reveal, "reason") {
+		t.Fatal("设备视角查看明文应带上理由")
+	}
+
+	for _, fn := range []string{"renderDvSidebar", "renderDvMain", "renderDvAssetsTab", "renderDvBundleCard", "renderDvSecretsTab", "renderDvStatusTab"} {
+		fnSrc := funcBody(t, adminJS, fn)
+		if fnSrc == "" {
+			t.Fatalf("找不到函数 %s", fn)
+		}
+		if !strings.Contains(fnSrc, "esc(") {
+			t.Fatalf("%s 没有转义渲染内容", fn)
+		}
+	}
+}

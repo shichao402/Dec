@@ -75,7 +75,8 @@ func (s *Server) mSync(r *http.Request, req *proto.Request, payload any, dev sso
 		return failFromError(req.ID, err)
 	}
 	resp.Alerts = s.pendingAlerts(dev.ID)
-	hasWork := resp.Batch != nil && (len(resp.Batch.Files) > 0 || len(resp.Batch.Deletes) > 0)
+	hasWork := (resp.Batch != nil && (len(resp.Batch.Files) > 0 || len(resp.Batch.Deletes) > 0)) ||
+		hasPendingGrantWork(in.Projects, in.ProjectStates, resp.ProjectGrants)
 	if hasWork {
 		s.notify.MarkDevice(dev.ID, time.Now())
 		s.recordSync(dev, *in, resp)

@@ -143,11 +143,65 @@ func (p *ProjectStore) Put(in proto.PutProjectRequest, author ssot.Author) (ssot
 			return "", err
 		}
 		cur.Name = in.Name
+		if !sameProjectPath(cur.Path, path) {
+			// 云端路径改变时清除旧授权，避免把针对原目录的授权沿用到新目录。
+			cur.Grant = nil
+		}
 		cur.Path = path
 		cur.Bundles = bundles
 		table.Projects[idx] = cur
 		saved = cur
 		return fmt.Sprintf("修改项目 %s", displayName(saved)), tx.WriteJSON(ssot.FileProjects, table)
+	})
+	if err != nil {
+		return ssot.Project{}, err
+	}
+	return saved, nil
+}
+
+// SetGrant 写入或撤销项目的云端远程授权指令。
+func (p *ProjectStore) SetGrant(projectID string, grant ssot.ProjectGrant, author ssot.Author) (ssot.Project, error) {
+	if grant.Mode != ssot.ProjectGrantAuthorized && grant.Mode != ssot.ProjectGrantRevoked {
+		return ssot.Project{}, fmt.Errorf("%w: grant mode 必须是 authorized 或 revoked", ErrBadProject)
+	}
+	if grant.Mode == ssot.ProjectGrantRevoked {
+		grant.ExternalScope = ""
+	} else {
+		switch grant.ExternalScope {
+		case "", proto.ProjectSkillsOnly, proto.ProjectSkillsAndRules:
+		default:
+			return ssot.Project{}, fmt.Errorf("%w: 不支持的外部目录授权范围 %q", ErrBadProject, grant.ExternalScope)
+		}
+	}
+	var saved ssot.Project
+	_, err := p.store.Update(author, func(tx *ssot.Tx) (string, error) {
+		table, err := ssot.ReadJSON[ssot.ProjectTable](tx.Store(), ssot.FileProjects)
+		if err != nil {
+			return "", err
+		}
+		idx := -1
+		for i, pr := range table.Projects {
+			if pr.ID == projectID {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return "", fmt.Errorf("%w: 项目 %s", ssot.ErrNotFound, projectID)
+		}
+		g := ssot.ProjectGrant{
+			Mode:          grant.Mode,
+			ExternalScope: grant.ExternalScope,
+			UpdatedAt:     time.Now().UTC(),
+			UpdatedBy:     author.Name,
+		}
+		table.Projects[idx].Grant = &g
+		saved = table.Projects[idx]
+		action := "授权项目目录"
+		if g.Mode == ssot.ProjectGrantRevoked {
+			action = "撤销项目目录授权"
+		}
+		return fmt.Sprintf("%s %s", action, displayName(saved)), tx.WriteJSON(ssot.FileProjects, table)
 	})
 	if err != nil {
 		return ssot.Project{}, err

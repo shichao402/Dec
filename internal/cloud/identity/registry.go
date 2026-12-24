@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -133,6 +134,20 @@ func (r *Registry) SetKind(id string, kind ssot.DeviceKind, author ssot.Author) 
 	}
 	return r.Update(id, author, fmt.Sprintf("设备 %s 类型改为 %s", id, kind), func(d *ssot.Device) {
 		d.Kind = kind
+	})
+}
+
+// Rename 修改设备显示名称。
+func (r *Registry) Rename(id, name string, author ssot.Author) (ssot.Device, error) {
+	clean := strings.TrimSpace(name)
+	if clean == "" {
+		return ssot.Device{}, fmt.Errorf("设备名不能为空")
+	}
+	if len([]rune(clean)) > 100 {
+		return ssot.Device{}, fmt.Errorf("设备名过长（最多 100 个字符）")
+	}
+	return r.Update(id, author, fmt.Sprintf("设备 %s 改名为 %s", id, clean), func(d *ssot.Device) {
+		d.Name = clean
 	})
 }
 

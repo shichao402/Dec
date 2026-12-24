@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/shichao402/Dec/internal/proto"
 )
@@ -22,6 +23,71 @@ import (
 
 // projectsFile 返回项目登记文件路径。
 func projectsFile(stateDir string) string { return filepath.Join(stateDir, "projects.json") }
+
+// appliedGrantsFile 记录已应用过的云端授权指令时间戳，避免重复覆盖本机后续调整。
+func appliedGrantsFile(stateDir string) string {
+	return filepath.Join(stateDir, "project-grants.json")
+}
+
+func loadAppliedGrants(stateDir string) (map[string]time.Time, error) {
+	if stateDir == "" {
+		return map[string]time.Time{}, nil
+	}
+	data, err := readFileOrEmpty(appliedGrantsFile(stateDir))
+	if err != nil {
+		return nil, fmt.Errorf("读取授权指令记录失败: %w", err)
+	}
+	if len(data) == 0 {
+		return map[string]time.Time{}, nil
+	}
+	var raw map[string]string
+	if err := jsonUnmarshal(data, &raw); err != nil {
+		return map[string]time.Time{}, nil
+	}
+	out := make(map[string]time.Time, len(raw))
+	for id, ts := range raw {
+		if t, perr := time.Parse(time.RFC3339Nano, ts); perr == nil {
+			out[id] = t
+		}
+	}
+	return out, nil
+}
+
+func saveAppliedGrants(stateDir string, applied map[string]time.Time) error {
+	if stateDir == "" {
+		return nil
+	}
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return fmt.Errorf("创建状态目录失败: %w", err)
+	}
+	raw := make(map[string]string, len(applied))
+	for id, t := range applied {
+		raw[id] = t.UTC().Format(time.RFC3339Nano)
+	}
+	data, err := jsonMarshalIndent(raw)
+	if err != nil {
+		return fmt.Errorf("序列化授权指令记录失败: %w", err)
+	}
+	return writeFileAtomic(appliedGrantsFile(stateDir), data, 0o600)
+}
+
+func validateProjectOnDisk(home string, p Project) (outsideHome bool, err error) {
+	raw := strings.TrimSpace(p.Path)
+	if raw == "" {
+		return false, fmt.Errorf("项目 %q 的路径不能为空", p.ID)
+	}
+	if !filepath.IsAbs(raw) {
+		return false, fmt.Errorf("项目 %q 的路径必须是绝对路径: %s", p.ID, raw)
+	}
+	clean := filepath.Clean(raw)
+	if isWithin(home, clean) {
+		return false, checkProjectRoot(home, clean)
+	}
+	if p.externalScope() == "" {
+		return true, fmt.Errorf("%w: 目录 %s 位于用户主目录外，请先选择允许同步的文档范围（仅 Skill 文档，或 Skill 和 Rule 文档）", ErrNotAllowed, clean)
+	}
+	return true, validateExternalProject(clean)
+}
 
 func (p Project) externalScope() proto.ProjectDocumentScope {
 	if p.AllowExternalDocuments {
@@ -81,16 +147,7 @@ func SaveProjects(stateDir string, projects []Project) error {
 		if byID[p.ID] == p {
 			continue // 可撤销其他目录，即使某个已登记的盘暂时未挂载。
 		}
-		if isWithin(home, p.Path) {
-			if err := checkProjectRoot(home, p.Path); err != nil {
-				return err
-			}
-			continue
-		}
-		if p.externalScope() == "" {
-			return fmt.Errorf("%w: 目录 %s 位于用户主目录外，请先选择允许同步的文档范围（仅 Skill 文档，或 Skill 和 Rule 文档）", ErrNotAllowed, p.Path)
-		}
-		if err := validateExternalProject(p.Path); err != nil {
+		if _, err := validateProjectOnDisk(home, p); err != nil {
 			return err
 		}
 	}

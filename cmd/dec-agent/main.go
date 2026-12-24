@@ -204,6 +204,7 @@ func cmdRun(args []string) error {
 		Version:          Version,
 		StateDir:         dir,
 		ReadProjects:     func() ([]agent.Project, error) { return agent.LoadProjects(dir) },
+		SaveProjects:     func(ps []agent.Project) error { return agent.SaveProjects(dir, ps) },
 		DeviceName:       deviceName,
 		Notifier:         notifier,
 		Logf:             logf,
@@ -300,15 +301,7 @@ func cmdRun(args []string) error {
 			return ps
 		},
 		SaveProjects: func(ps []agent.Project) error {
-			if err := agent.SaveProjects(dir, ps); err != nil {
-				return err
-			}
-			clean, err := agent.LoadProjects(dir)
-			if err != nil {
-				return err
-			}
-			syncer.SetProjects(clean)
-			return nil
+			return syncer.SaveProjects(ps)
 		},
 		Configure: func(url string) error { return configure(dir, store, cfg, url) },
 		Legacy: &agent.LegacyTools{

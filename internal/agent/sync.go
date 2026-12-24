@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path/filepath"
 	"slices"
+	"sort"
 	"sync"
 	"time"
 
@@ -28,6 +30,8 @@ type Options struct {
 	StateDir string
 	// ReadProjects reloads the actual device registry before filesystem access.
 	ReadProjects func() ([]Project, error)
+	// SaveProjects persists remote project grant updates under Syncer's projectMu.
+	SaveProjects func([]Project) error
 	// DeviceName 是上报给服务端的可读名字。
 	DeviceName string
 	// HomeDir 覆盖用户目录，为空表示取当前用户的真实目录。
@@ -79,8 +83,9 @@ type Syncer struct {
 
 	mu sync.Mutex
 	// projectMu serializes authorization changes with on-disk sync operations.
-	projectMu sync.Mutex
-	projects  []Project
+	projectMu          sync.Mutex
+	projects           []Project
+	projectGrantErrors map[string]proto.LocalProjectState
 	// checks 是上一轮云端给出的核对清单，本轮回填哈希。
 	checks []proto.ManifestEntry
 	// lastOK 是最后一次成功对账的时间，用于断连告警。
@@ -153,6 +158,28 @@ func (s *Syncer) SetProjects(projects []Project) {
 	s.projectMu.Lock()
 	defer s.projectMu.Unlock()
 	s.setProjectsLocked(projects)
+}
+
+// SaveProjects 在同步器的 projectMu 保护下保存本机项目授权并刷新投影。
+func (s *Syncer) SaveProjects(projects []Project) error {
+	s.projectMu.Lock()
+	defer s.projectMu.Unlock()
+	if s.opts.SaveProjects == nil {
+		return errors.New("未配置 SaveProjects")
+	}
+	if err := s.opts.SaveProjects(projects); err != nil {
+		return err
+	}
+	if s.opts.ReadProjects != nil {
+		clean, err := s.opts.ReadProjects()
+		if err != nil {
+			return err
+		}
+		s.setProjectsLocked(clean)
+		return nil
+	}
+	s.setProjectsLocked(projects)
+	return nil
 }
 
 func (s *Syncer) setProjectsLocked(projects []Project) {
@@ -408,12 +435,15 @@ func (s *Syncer) syncOnce(ctx context.Context) error {
 
 	// 按云端上一轮给的形状现场算哈希（需求 5.2）。
 	manifest := s.projectManifestLocked(checks)
+	homeDir, projStates := s.projectStatesLocked(projects)
 	s.projectMu.Unlock()
 
 	in := proto.SyncRequest{
 		Revision:       rev,
 		Manifest:       manifest,
 		Projects:       s.syncProjects(projects),
+		ProjectStates:  projStates,
+		HomeDir:        homeDir,
 		WaitSeconds:    int(s.opts.LongPoll / time.Second),
 		Roots:          CredentialRoots(),
 		GuardedDeletes: true,
@@ -449,6 +479,7 @@ func (s *Syncer) syncOnce(ctx context.Context) error {
 
 	s.projectMu.Lock()
 	s.reloadProjectsLocked()
+	grantsChanged := s.applyProjectGrantsLocked(resp.ProjectGrants)
 	if s.writer != nil {
 		if _, err := s.writer.reconcileExternalDocuments(resp.ProjectDocuments); err != nil {
 			s.opts.Logf("清理外部项目文档: %v", err)
@@ -460,6 +491,7 @@ func (s *Syncer) syncOnce(ctx context.Context) error {
 		s.deliverAlerts(resp.Alerts)
 		return nil
 	}
+	_ = grantsChanged
 
 	results, rev := s.applyBatch(*resp.Batch)
 	s.projectMu.Unlock()
@@ -525,6 +557,167 @@ func (s *Syncer) syncProjects(projects []Project) []proto.LocalProject {
 		out[i].ExternalDocuments = external[out[i].ID]
 	}
 	return out
+}
+
+func (s *Syncer) projectStatesLocked(projects []Project) (string, []proto.LocalProjectState) {
+	home, herr := s.opts.home()
+	byID := make(map[string]proto.LocalProjectState, len(projects)+len(s.projectGrantErrors))
+	for _, p := range projects {
+		outside := herr == nil && !isWithin(home, p.Path)
+		byID[p.ID] = proto.LocalProjectState{
+			ID:            p.ID,
+			Path:          p.Path,
+			Authorized:    true,
+			OutsideHome:   outside,
+			ExternalScope: p.externalScope(),
+		}
+	}
+	for id, errState := range s.projectGrantErrors {
+		if cur, exists := byID[id]; exists {
+			cur.Error = errState.Error
+			byID[id] = cur
+			continue
+		}
+		byID[id] = errState
+	}
+	if len(byID) == 0 {
+		return home, nil
+	}
+	out := make([]proto.LocalProjectState, 0, len(byID))
+	for _, st := range byID {
+		out = append(out, st)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return home, out
+}
+
+// applyProjectGrantsLocked 在本地校验并应用云端下发的项目目录授权指令。
+// 校验失败时绝不写入 projects.json，也不推进 appliedGrants 时间戳，并保留可读错误供下次对账上报。
+func (s *Syncer) applyProjectGrantsLocked(directives []proto.ProjectGrantDirective) bool {
+	if s.projectGrantErrors == nil {
+		s.projectGrantErrors = map[string]proto.LocalProjectState{}
+	}
+	activeIDs := make(map[string]bool, len(directives))
+	for _, d := range directives {
+		activeIDs[d.ProjectID] = true
+	}
+	for id := range s.projectGrantErrors {
+		if !activeIDs[id] {
+			delete(s.projectGrantErrors, id)
+		}
+	}
+	if s.opts.SaveProjects == nil || len(directives) == 0 {
+		return false
+	}
+	applied, err := loadAppliedGrants(s.opts.StateDir)
+	if err != nil {
+		s.opts.Logf("读取授权指令记录失败: %v", err)
+		return false
+	}
+	home, herr := s.opts.home()
+	if herr != nil {
+		s.opts.Logf("读取用户目录失败: %v", herr)
+		return false
+	}
+
+	s.mu.Lock()
+	next := append([]Project(nil), s.projects...)
+	s.mu.Unlock()
+
+	projectsDirty := false
+	appliedDirty := false
+
+	for _, d := range directives {
+		if d.ProjectID == "" {
+			continue
+		}
+		if prev, seen := applied[d.ProjectID]; seen && !d.UpdatedAt.After(prev) {
+			continue
+		}
+		switch d.Mode {
+		case proto.ProjectGrantAuthorized:
+			rawPath := filepath.Clean(filepath.FromSlash(d.Path))
+			cand := Project{
+				ID:                     d.ProjectID,
+				Path:                   rawPath,
+				AllowExternalSkills:    d.ExternalScope == proto.ProjectSkillsOnly,
+				AllowExternalDocuments: d.ExternalScope == proto.ProjectSkillsAndRules,
+			}
+			outside, verr := validateProjectOnDisk(home, cand)
+			if verr != nil {
+				msg := userFacingProjectError(verr)
+				if prevErr, ok := s.projectGrantErrors[d.ProjectID]; !ok || prevErr.Error != msg {
+					s.opts.Logf("远程项目授权校验失败（%s）: %s", d.ProjectID, msg)
+				}
+				s.projectGrantErrors[d.ProjectID] = proto.LocalProjectState{
+					ID:            d.ProjectID,
+					Path:          rawPath,
+					Authorized:    false,
+					OutsideHome:   outside,
+					ExternalScope: d.ExternalScope,
+					Error:         msg,
+				}
+				continue
+			}
+			delete(s.projectGrantErrors, d.ProjectID)
+			idx := -1
+			for i, p := range next {
+				if p.ID == cand.ID {
+					idx = i
+					break
+				}
+			}
+			if idx < 0 {
+				next = append(next, cand)
+				projectsDirty = true
+			} else if cleanPathKey(next[idx].Path) != cleanPathKey(cand.Path) || next[idx].externalScope() != cand.externalScope() {
+				next[idx] = cand
+				projectsDirty = true
+			}
+			applied[d.ProjectID] = d.UpdatedAt
+			appliedDirty = true
+
+		case proto.ProjectGrantRevoked:
+			delete(s.projectGrantErrors, d.ProjectID)
+			filtered := next[:0]
+			removed := false
+			for _, p := range next {
+				if p.ID == d.ProjectID {
+					removed = true
+					continue
+				}
+				filtered = append(filtered, p)
+			}
+			if removed {
+				next = append([]Project(nil), filtered...)
+				projectsDirty = true
+			}
+			applied[d.ProjectID] = d.UpdatedAt
+			appliedDirty = true
+		}
+	}
+
+	if projectsDirty {
+		if err := s.opts.SaveProjects(next); err != nil {
+			s.opts.Logf("应用远程项目授权写入失败: %v", err)
+			return false
+		}
+		if s.opts.ReadProjects != nil {
+			if clean, rerr := s.opts.ReadProjects(); rerr == nil {
+				s.setProjectsLocked(clean)
+			} else {
+				s.setProjectsLocked(next)
+			}
+		} else {
+			s.setProjectsLocked(next)
+		}
+	}
+	if appliedDirty && s.opts.StateDir != "" {
+		if err := saveAppliedGrants(s.opts.StateDir, applied); err != nil {
+			s.opts.Logf("保存授权指令记录失败: %v", err)
+		}
+	}
+	return projectsDirty
 }
 
 func (s *Syncer) projectManifest(checks []proto.ManifestEntry) []proto.ManifestEntry {

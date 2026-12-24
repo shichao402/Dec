@@ -67,10 +67,13 @@ var methods = map[Method]func() any{
 	MethodDevices:          func() any { return &struct{}{} },
 	MethodRevokeDevice:     func() any { return &RevokeRequest{} },
 	MethodSetDeviceKind:    func() any { return &SetDeviceKindRequest{} },
+	MethodRenameDevice:     func() any { return &RenameDeviceRequest{} },
+	MethodDeviceDetail:     func() any { return &DeviceDetailRequest{} },
 	MethodRotationList:     func() any { return &struct{}{} },
 	MethodProjects:         func() any { return &struct{}{} },
 	MethodPutProject:       func() any { return &PutProjectRequest{} },
 	MethodDeleteProject:    func() any { return &DeleteProjectRequest{} },
+	MethodSetProjectGrant:  func() any { return &SetProjectGrantRequest{} },
 	MethodSetSubscriptions: func() any { return &SetSubscriptionsRequest{} },
 	MethodOverrides:        func() any { return &OverridesRequest{} },
 	MethodRotateRootKey:    func() any { return &RotateRequest{} },
@@ -234,8 +237,10 @@ type ProjectInfo struct {
 	DeviceName   string   `json:"device_name"`
 	Name         string   `json:"name"`
 	Path         string   `json:"path"`
-	Bundles      []string `json:"bundles"`
-	RegisteredAt string   `json:"registered_at"`
+	Bundles      []string           `json:"bundles"`
+	RegisteredAt string             `json:"registered_at"`
+	CloudGrant   *ProjectGrantInfo  `json:"cloud_grant,omitempty"`
+	LocalState   *LocalProjectState `json:"local_state,omitempty"`
 }
 
 // ProjectsResponse 是项目列表。

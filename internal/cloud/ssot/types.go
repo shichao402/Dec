@@ -261,6 +261,21 @@ type ServerCARecord struct {
 	ReplacedFingerprint string `json:"replaced_fingerprint,omitempty"`
 }
 
+// 项目远程授权指令取值（与 proto.ProjectGrant* 保持一致）。
+const (
+	ProjectGrantAuthorized = "authorized"
+	ProjectGrantRevoked    = "revoked"
+)
+
+// ProjectGrant 是云端记录的项目目录授权指令，由任意「我的设备」管理面写入，
+// 目标设备代理在对账时校验并落地到本机 projects.json。
+type ProjectGrant struct {
+	Mode          string                     `json:"mode"`
+	ExternalScope proto.ProjectDocumentScope `json:"external_scope,omitempty"`
+	UpdatedAt     time.Time                  `json:"updated_at,omitempty"`
+	UpdatedBy     string                     `json:"updated_by,omitempty"`
+}
+
 // Project 是项目登记：某台设备上的某个项目根目录订阅了哪些 bundle。
 type Project struct {
 	// ID 是服务端生成的稳定标识。
@@ -273,6 +288,8 @@ type Project struct {
 	Path string `json:"path"`
 	// Bundles 是这个项目订阅的 bundle。
 	Bundles []string `json:"bundles"`
+	// Grant 是云端下发的目录授权指令（授权或撤销）。
+	Grant *ProjectGrant `json:"grant,omitempty"`
 	// RegisteredAt 是登记时间。
 	RegisteredAt time.Time `json:"registered_at"`
 }

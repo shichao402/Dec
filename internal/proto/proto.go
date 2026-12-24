@@ -82,6 +82,10 @@ const (
 	MethodRevokeDevice Method = "revoke_device"
 	// MethodSetDeviceKind 切换设备类型（需求 18.2）。
 	MethodSetDeviceKind Method = "set_device_kind"
+	// MethodRenameDevice 修改设备可读名称。
+	MethodRenameDevice Method = "rename_device"
+	// MethodDeviceDetail 返回单台设备的聚合管理视图（资产、项目、授权、密钥、覆盖与告警）。
+	MethodDeviceDetail Method = "device_detail"
 	// MethodRotationList 吊销后的密钥轮换清单（需求 18.11）。
 	MethodRotationList Method = "rotation_list"
 	// MethodProjects 项目登记与订阅（需求 23.3）。
@@ -90,6 +94,8 @@ const (
 	MethodPutProject Method = "put_project"
 	// MethodDeleteProject 删除项目登记。
 	MethodDeleteProject Method = "delete_project"
+	// MethodSetProjectGrant 远程设置或撤销项目目录授权。
+	MethodSetProjectGrant Method = "set_project_grant"
 	// MethodSetSubscriptions 修改设备的用户平面订阅。
 	MethodSetSubscriptions Method = "set_subscriptions"
 	// MethodOverrides 本地改动覆盖记录（需求 6.2）。
@@ -348,8 +354,10 @@ type SyncRequest struct {
 	//
 	// 云端只向上报了对应根的代理渲染这类条目（.agent/credential-landing 需求 4.5）：
 	// 老代理不认识这些根，收到只会逐条写入失败。追加字段，老代理不带即视为空。
-	Roots          []string `json:"roots,omitempty"`
-	GuardedDeletes bool     `json:"guarded_deletes,omitempty"`
+	Roots          []string            `json:"roots,omitempty"`
+	GuardedDeletes bool                `json:"guarded_deletes,omitempty"`
+	ProjectStates  []LocalProjectState `json:"project_states,omitempty"`
+	HomeDir        string              `json:"home_dir,omitempty"`
 }
 
 // LocalProject 是代理侧的项目登记投影。
@@ -388,8 +396,9 @@ type SyncResponse struct {
 	// 响应里给出“这些条目的落点在这些绝对路径上，请算一下哈希报回来”，
 	// 代理下一轮把这些哈希填进请求的 Manifest 即可。代理因此不需要任何本地清单，
 	// 重启后也只需等一轮就能恢复对账。追加字段，旧代理想象成空即可。
-	Checks           []ManifestEntry   `json:"checks,omitempty"`
-	ProjectDocuments *ProjectDocuments `json:"project_documents,omitempty"`
+	Checks           []ManifestEntry         `json:"checks,omitempty"`
+	ProjectDocuments *ProjectDocuments       `json:"project_documents,omitempty"`
+	ProjectGrants    []ProjectGrantDirective `json:"project_grants,omitempty"`
 }
 
 // Alert 是一条下发给设备的告警。
@@ -707,6 +716,8 @@ type DeviceInfo struct {
 	Credentials []CredentialSlot `json:"credentials,omitempty"`
 	// NeedsReenroll 表示签发它的 CA 已重建，需要重新登记（ADR 0052）。
 	NeedsReenroll bool `json:"needs_reenroll,omitempty"`
+	// HomeDir 是代理最近一次上报的用户主目录，用于判断项目路径是否在主目录外。
+	HomeDir string `json:"home_dir,omitempty"`
 }
 
 // 凭据落点状态取值。
