@@ -50,6 +50,18 @@ type RenameDeviceRequest struct {
 	Name     string `json:"name"`
 }
 
+// HostInfo 描述一个内置支持的 IDE 宿主。
+type HostInfo struct {
+	Name  string `json:"name"`
+	Label string `json:"label"`
+}
+
+// SetDeviceHostsRequest 设置某台设备显式关闭的内置 IDE 宿主列表（黑名单语义）。
+type SetDeviceHostsRequest struct {
+	DeviceID      string   `json:"device_id"`
+	DisabledHosts []string `json:"disabled_hosts"`
+}
+
 // DeviceDetailRequest 查询单台设备的聚合视角数据。
 type DeviceDetailRequest struct {
 	DeviceID string `json:"device_id,omitempty"`
@@ -99,6 +111,7 @@ type BundleSummary struct {
 type DeviceDetailResponse struct {
 	Device          DeviceInfo          `json:"device"`
 	RequiredVersion string              `json:"required_version,omitempty"`
+	SupportedHosts  []HostInfo          `json:"supported_hosts,omitempty"`
 	Projects        []ProjectInfo       `json:"projects"`
 	UserBundles     []BundleSummary     `json:"user_bundles"`
 	ProjectBundles  []BundleSummary     `json:"project_bundles"`

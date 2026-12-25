@@ -340,14 +340,21 @@ func cmdRun(args []string) error {
 	if *noHostSync || !agent.IsPrimaryStateDir(dir) {
 		logf("已跳过写入宿主 MCP 配置（非默认实例或显式关闭）")
 	} else {
-		for _, res := range agent.SyncHosts(addr) {
-			switch res.Status {
-			case agent.HostFailed:
-				logf("写入 %s 的 MCP 配置失败: %s", res.Name, res.Reason)
-			case agent.HostWritten:
-				logf("已写入 %s 的 MCP 配置: %s", res.Name, res.Path)
+		syncMCP := func(disabled []string) {
+			for _, res := range agent.SyncHostsFiltered(addr, disabled) {
+				switch res.Status {
+				case agent.HostFailed:
+					logf("写入 %s 的 MCP 配置失败: %s", res.Name, res.Reason)
+				case agent.HostWritten:
+					logf("已写入 %s 的 MCP 配置: %s", res.Name, res.Path)
+				case agent.HostRemoved:
+					logf("已移除 %s 的 MCP 配置: %s", res.Name, res.Path)
+				}
 			}
 		}
+		disabled, _, _ := agent.LoadDisabledHosts(dir)
+		syncMCP(disabled)
+		syncer.SetOnDisabledHosts(syncMCP)
 	}
 
 	logf("代理已启动，版本 %s，服务地址 %s，本机页面 http://%s", Version, cfg.ServerURL, addr)

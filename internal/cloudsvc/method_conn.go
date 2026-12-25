@@ -3,6 +3,7 @@ package cloudsvc
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/shichao402/Dec/internal/cloud/audit"
@@ -75,11 +76,15 @@ func (s *Server) mSync(r *http.Request, req *proto.Request, payload any, dev sso
 		return failFromError(req.ID, err)
 	}
 	resp.Alerts = s.pendingAlerts(dev.ID)
-	hasWork := (resp.Batch != nil && (len(resp.Batch.Files) > 0 || len(resp.Batch.Deletes) > 0)) ||
-		hasPendingGrantWork(in.Projects, in.ProjectStates, resp.ProjectGrants)
+	batchWork := resp.Batch != nil && (len(resp.Batch.Files) > 0 || len(resp.Batch.Deletes) > 0)
+	hasWork := batchWork ||
+		hasPendingGrantWork(in.Projects, in.ProjectStates, resp.ProjectGrants) ||
+		hasPendingHostWork(in.DisabledHosts, resp.DisabledHosts)
 	if hasWork {
 		s.notify.MarkDevice(dev.ID, time.Now())
-		s.recordSync(dev, *in, resp)
+		if batchWork {
+			s.recordSync(dev, *in, resp)
+		}
 		return okPayload(req.ID, resp)
 	}
 
@@ -113,6 +118,16 @@ func (s *Server) mSync(r *http.Request, req *proto.Request, payload any, dev sso
 		s.recordSync(dev, *in, again)
 	}
 	return okPayload(req.ID, again)
+}
+
+func hasPendingHostWork(reported, current *[]string) bool {
+	if current == nil {
+		return false
+	}
+	if reported == nil {
+		return true
+	}
+	return !slices.Equal(*reported, *current)
 }
 
 // pendingAlerts 取走该设备尚未看到的告警。

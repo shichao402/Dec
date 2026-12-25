@@ -85,7 +85,12 @@ func filterRoots(want *Rendered, roots []string) *Rendered {
 	for _, r := range roots {
 		supported[r] = true
 	}
-	out := &Rendered{Revision: want.Revision, projectPaths: want.projectPaths, Alerts: append([]Alert(nil), want.Alerts...)}
+	out := &Rendered{
+		Revision:      want.Revision,
+		projectPaths:  want.projectPaths,
+		DisabledHosts: append([]string(nil), want.DisabledHosts...),
+		Alerts:        append([]Alert(nil), want.Alerts...),
+	}
 	for _, f := range want.Files {
 		missing := ""
 		for _, r := range credentialRootsOf(f.File) {

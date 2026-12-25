@@ -101,8 +101,10 @@ type Rendered struct {
 	Files []File
 	// Alerts 是本次渲染中失败但被跳过的条目。这些条目不会出现在 Files 里，
 	// 代理因此不会改动对应落点，落点保留上一次成功的内容。
-	Alerts       []Alert
-	projectPaths map[string]string
+	Alerts []Alert
+	// DisabledHosts 记录本次快照渲染时设备生效的禁用内置 IDE 列表。
+	DisabledHosts []string
+	projectPaths  map[string]string
 }
 
 // HashOf 返回某个条目本次渲染的内容哈希；不存在时返回空。
@@ -202,6 +204,9 @@ func (r *Renderer) renderDevice(dev ssot.Device) (*Rendered, error) {
 	ctx := newContext(dev, r.secretLookup())
 	defer ctx.wipe()
 
+	disabledHosts, _ := NormalizeDisabledHosts(dev.DisabledHosts)
+	disabledSet := disabledHostSet(disabledHosts)
+
 	var files []File
 	var alerts []Alert
 	// seenID 检出“同一 ID 被两个来源渲染”的情况。写入期已按条目名拦过跨 bundle 冲突，
@@ -243,6 +248,18 @@ func (r *Renderer) renderDevice(dev ssot.Device) (*Rendered, error) {
 			if err != nil {
 				alerts = append(alerts, Alert{ID: itemID(landingBundle, item), Reason: err.Error()})
 				continue
+			}
+			if item.Kind != ssot.KindEnv && item.Kind != ssot.KindFile && len(disabledSet) > 0 {
+				filtered := hosts[:0]
+				for _, h := range hosts {
+					if !disabledSet[h] {
+						filtered = append(filtered, h)
+					}
+				}
+				hosts = filtered
+				if len(hosts) == 0 {
+					continue
+				}
 			}
 			var targets []proto.Target
 			if scope != ssot.PlaneProject && u.user && hasPlane(item, ssot.PlaneUser) {
@@ -392,7 +409,7 @@ func (r *Renderer) renderDevice(dev ssot.Device) (*Rendered, error) {
 
 	sort.Slice(files, func(i, j int) bool { return files[i].File.ID < files[j].File.ID })
 	sort.Slice(alerts, func(i, j int) bool { return alerts[i].ID < alerts[j].ID })
-	return &Rendered{Revision: r.store.Head(), Files: files, Alerts: alerts, projectPaths: projectPaths}, nil
+	return &Rendered{Revision: r.store.Head(), Files: files, Alerts: alerts, DisabledHosts: disabledHosts, projectPaths: projectPaths}, nil
 }
 
 // retarget 为单个 piece 生成落点。

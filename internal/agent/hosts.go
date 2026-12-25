@@ -85,7 +85,7 @@ const (
 	// HostWritten 表示已写入或已是最新。
 	HostWritten HostStatus = iota
 	// HostRemoved 表示已移除 `dec_vault` 条目。
-	HostRemoved HostStatus = iota
+	HostRemoved
 	// HostSkipped 表示宿主没安装，主动跳过。
 	HostSkipped
 	// HostFailed 表示写入失败。
@@ -166,9 +166,56 @@ func MCPServerURL(addr string) string {
 
 // syncHosts 把 `dec_vault` 条目写进每个已安装宿主的配置（需求 2.1、2.2、2.4）。
 func syncHosts(hosts []Host, url string) []HostResult {
+	return syncHostsWithDisabled(hosts, url, nil)
+}
+
+// syncHostsWithDisabled 同步各宿主的用户级 `dec_vault` MCP 条目：
+// 未禁用的宿主写入或更新地址；已禁用的宿主若存在配置文件则移除 `dec_vault`（及旧 `dec`），
+// 且绝不替未安装的宿主创建目录。
+func syncHostsWithDisabled(hosts []Host, url string, disabled []string) []HostResult {
+	disabledSet := make(map[string]bool, len(disabled))
+	for _, name := range disabled {
+		disabledSet[strings.ToLower(strings.TrimSpace(name))] = true
+	}
 	out := make([]HostResult, 0, len(hosts))
 	for _, h := range hosts {
 		res := HostResult{Name: h.Name, Path: h.Path}
+		if disabledSet[strings.ToLower(h.Name)] {
+			if !h.installed() {
+				res.Status = HostSkipped
+				res.Reason = "已按设备配置关闭"
+				out = append(out, res)
+				continue
+			}
+			if !fileExists(h.Path) {
+				res.Status = HostSkipped
+				res.Reason = "已按设备配置关闭（配置文件不存在）"
+				out = append(out, res)
+				continue
+			}
+			var changed bool
+			var err error
+			switch h.Format {
+			case formatJSON:
+				changed, err = deleteJSONEntryChanged(h.Path)
+			case formatTOML:
+				changed, err = deleteTOMLEntryChanged(h.Path)
+			default:
+				err = fmt.Errorf("未知配置格式")
+			}
+			if err != nil {
+				res.Status = HostFailed
+				res.Reason = err.Error()
+			} else if changed {
+				res.Status = HostRemoved
+				res.Reason = "已按设备配置关闭并移除 dec_vault"
+			} else {
+				res.Status = HostSkipped
+				res.Reason = "已按设备配置关闭（无 dec_vault 条目）"
+			}
+			out = append(out, res)
+			continue
+		}
 		if !h.installed() {
 			res.Status = HostSkipped
 			res.Reason = h.missingDirReason()
@@ -372,21 +419,26 @@ func upsertJSONEntry(path, hostName, url string) error {
 
 // deleteJSONEntry 从 JSON 配置里移除 `dec_vault` 条目。
 func deleteJSONEntry(path string) error {
+	_, err := deleteJSONEntryChanged(path)
+	return err
+}
+
+func deleteJSONEntryChanged(path string) (bool, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		return false, err
 	}
 	root, err := decodeOrderedObject(data)
 	if err != nil {
-		return fmt.Errorf("配置文件不是合法的 JSON 对象，未做修改：%w", err)
+		return false, fmt.Errorf("配置文件不是合法的 JSON 对象，未做修改：%w", err)
 	}
 	raw, ok := root.get("mcpServers")
 	if !ok {
-		return nil
+		return false, nil
 	}
 	servers, err := decodeOrderedObject(raw)
 	if err != nil {
-		return nil
+		return false, nil
 	}
 	removed := servers.delete(mcpEntryName)
 	for _, legacy := range legacyEntryNames {
@@ -395,10 +447,10 @@ func deleteJSONEntry(path string) error {
 		}
 	}
 	if !removed {
-		return nil
+		return false, nil
 	}
 	root.set("mcpServers", servers.encode())
-	return atomicWrite(path, indentJSON(root.encode()))
+	return true, atomicWrite(path, indentJSON(root.encode()))
 }
 
 // upsertTOMLEntry 在 TOML 配置里写入或替换 [mcp_servers.dec_vault] 表。
@@ -428,20 +480,28 @@ func upsertTOMLEntry(path, url string) error {
 
 // deleteTOMLEntry 移除 [mcp_servers.dec_vault] 表。
 func deleteTOMLEntry(path string) error {
+	_, err := deleteTOMLEntryChanged(path)
+	return err
+}
+
+func deleteTOMLEntryChanged(path string) (bool, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		return false, err
 	}
 	out, err := replaceTOMLSection(data, mcpEntryName, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, legacy := range legacyEntryNames {
 		if out, err = replaceTOMLSection(out, legacy, nil); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return atomicWrite(path, out)
+	if bytes.Equal(data, out) {
+		return false, nil
+	}
+	return true, atomicWrite(path, out)
 }
 
 // replaceTOMLSection 用 section 替换 name 对应的表；section 为空表示删除。

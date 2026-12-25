@@ -38,6 +38,10 @@ type fileState struct {
 	Format          proto.Format   `json:"format,omitempty"`
 	Key             string         `json:"key,omitempty"`
 	DocumentTargets []proto.Target `json:"document_targets,omitempty"`
+	// Targets 是已确认落地的逻辑目标列表；PlannedTargets 在 Ack 前暂存本次计划目标，
+	// 避免回执前断线丢失旧 DeleteHash。
+	Targets        []proto.Target `json:"targets,omitempty"`
+	PlannedTargets []proto.Target `json:"planned_targets,omitempty"`
 	// AppliedAt 是最后一次成功落地时间。
 	AppliedAt time.Time `json:"applied_at"`
 	// ProjectIDs 是这条文件涉及的设备内部目标（项目平面用），用于订阅变更后判断影响面。
@@ -200,6 +204,10 @@ func (s *StateStore) RecordAck(deviceID, revision string, results []proto.AckRes
 		prev.AppliedAt = now
 		prev.Revision = revision
 		prev.Error = ""
+		if len(prev.PlannedTargets) > 0 {
+			prev.Targets = append([]proto.Target(nil), prev.PlannedTargets...)
+			prev.PlannedTargets = nil
+		}
 		st.Files[res.ID] = prev
 	}
 	st.Revision = revision
@@ -226,6 +234,7 @@ func (s *StateStore) RecordPlan(deviceID string, files []proto.File) error {
 		prev.Format = f.Format
 		prev.Key = f.Key
 		prev.Secret = f.Secret
+		prev.PlannedTargets = append([]proto.Target(nil), f.Targets...)
 		if isPlainDocument(f) && !slices.Equal(prev.DocumentTargets, f.Targets) {
 			prev.DocumentTargets = f.Targets
 			prev.Hash = "" // Wait for a receipt for the new shape, not the old paths' hash.
@@ -330,7 +339,8 @@ func (s *StateStore) Drift(deviceID string, want *Rendered) (int, error) {
 	}
 	drift := 0
 	for _, f := range want.Files {
-		if st.Files[f.File.ID].Hash != f.Hash {
+		prev := st.Files[f.File.ID]
+		if prev.Hash != f.Hash || (len(prev.Targets) > 0 && !slices.Equal(prev.Targets, f.File.Targets)) {
 			drift++
 		}
 	}
@@ -465,7 +475,7 @@ func (s *StateStore) DeviceAssetItems(deviceID string, want *Rendered, projectSt
 		case ok && prev.Error != "":
 			item.Status = proto.SlotRejected
 			item.Reason = prev.Error
-		case ok && prev.Hash == f.Hash:
+		case ok && prev.Hash == f.Hash && (len(prev.Targets) == 0 || slices.Equal(prev.Targets, f.File.Targets)):
 			item.Status = proto.SlotLanded
 		case ok && prev.Hash != "":
 			item.Status = proto.SlotDrift
@@ -572,6 +582,10 @@ func projectGrantDirectives(projects []ssot.Project) []proto.ProjectGrantDirecti
 //     这里直接下发期望内容覆盖，并返回覆盖事件（需求 6.2）。
 //  4. 上回下发过、本次不再期望的条目下发删除，路径取自状态里记录的绝对路径，
 //     因为代理不保存下发清单（需求 5.2）。
+// retireDeletePrefix 标识按目标差量退休的删除指令 ID 前缀：
+// 回执为空 Hash 时不会误删 st.Files[原条目ID]。
+const retireDeletePrefix = "retire:"
+
 func (r *Renderer) Sync(dev ssot.Device, req proto.SyncRequest) (*proto.SyncResponse, error) {
 	if err := r.states.RecordRoots(dev.ID, req.Roots); err != nil {
 		return nil, err
@@ -592,6 +606,9 @@ func (r *Renderer) Sync(dev ssot.Device, req proto.SyncRequest) (*proto.SyncResp
 		return nil, err
 	}
 
+	respDisabled := make([]string, len(want.DisabledHosts))
+	copy(respDisabled, want.DisabledHosts)
+
 	local := make(map[string]proto.ManifestEntry, len(req.Manifest))
 	for _, e := range req.Manifest {
 		local[e.ID] = e
@@ -599,6 +616,7 @@ func (r *Renderer) Sync(dev ssot.Device, req proto.SyncRequest) (*proto.SyncResp
 
 	now := time.Now().UTC()
 	var files []proto.File
+	var deletes []proto.File
 	var overrides []proto.Override
 	// Once the successor has been acknowledged, a retried retirement must
 	// not delete a slot that is still wanted (e.g. when consolidating a legacy
@@ -611,9 +629,11 @@ func (r *Renderer) Sync(dev ssot.Device, req proto.SyncRequest) (*proto.SyncResp
 		for _, path := range prev.Paths {
 			protected[retirementSlot(path, prev.Format, prev.Key)] = true
 		}
+		targetsChanged := (len(prev.Targets) > 0 && !slices.Equal(prev.Targets, f.File.Targets)) ||
+			(len(prev.Targets) == 0 && len(prev.Paths) > 0 && len(want.DisabledHosts) > 0)
 		shapeOK := scope == nil || !isPlainDocument(f.File) ||
 			(prev.Hash == f.Hash && slices.Equal(prev.DocumentTargets, f.File.Targets))
-		if seen && cur.Hash == f.Hash && cur.Format == f.File.Format && cur.Key == f.File.Key && shapeOK {
+		if seen && cur.Hash == f.Hash && cur.Format == f.File.Format && cur.Key == f.File.Key && shapeOK && !targetsChanged {
 			continue
 		}
 		// 走到这里说明落点与期望不一致，本次会用期望内容覆盖。
@@ -624,7 +644,7 @@ func (r *Renderer) Sync(dev ssot.Device, req proto.SyncRequest) (*proto.SyncResp
 		// 的状态」（ADR 0047）：多落点里只要有一份和别的不同就报空。以前这里
 		// 用 cur.Hash != "" 做前置条件，结果多落点被改时覆盖照样发生，审计里
 		// 却一条记录都没有——改了没人知道，比完全不检测更危险。
-		if seen {
+		if seen && !targetsChanged {
 			if prev, ok := state.Files[f.File.ID]; ok && prev.Hash != cur.Hash {
 				overrides = append(overrides, proto.Override{
 					ID:         f.File.ID,
@@ -641,6 +661,20 @@ func (r *Renderer) Sync(dev ssot.Device, req proto.SyncRequest) (*proto.SyncResp
 			out.Adopt = true
 		}
 		files = append(files, out)
+		if targetsChanged && req.GuardedDeletes && prev.Hash != "" && len(prev.Paths) > 0 {
+			var retireTargets []proto.Target
+			for _, p := range prev.Paths {
+				retireTargets = append(retireTargets, proto.Target{Plan: proto.PlanUser, Path: p})
+			}
+			deletes = append(deletes, proto.File{
+				ID:         retireDeletePrefix + f.File.ID,
+				Targets:    retireTargets,
+				Format:     prev.Format,
+				Key:        prev.Key,
+				Secret:     prev.Secret,
+				DeleteHash: prev.Hash,
+			})
+		}
 	}
 
 	// 需要删除的条目：上回服务端下发过，本次不再期望。
@@ -662,7 +696,6 @@ func (r *Renderer) Sync(dev ssot.Device, req proto.SyncRequest) (*proto.SyncResp
 		gone = append(gone, id)
 	}
 	sort.Strings(gone)
-	deletes := make([]proto.File, 0, len(gone))
 	for _, id := range gone {
 		st := state.Files[id]
 		paths := st.Paths
@@ -704,7 +737,15 @@ func (r *Renderer) Sync(dev ssot.Device, req proto.SyncRequest) (*proto.SyncResp
 	}
 
 	if len(files) == 0 && len(deletes) == 0 {
-		return &proto.SyncResponse{Batch: nil, Accepted: true, Overrides: overrides, Checks: checksOf(want, state), ProjectDocuments: scope, ProjectGrants: grants}, nil
+		return &proto.SyncResponse{
+			Batch:            nil,
+			Accepted:         true,
+			Overrides:        overrides,
+			Checks:           checksOf(want, state),
+			ProjectDocuments: scope,
+			ProjectGrants:    grants,
+			DisabledHosts:    &respDisabled,
+		}, nil
 	}
 	if err := r.states.RecordPlan(dev.ID, files); err != nil {
 		return nil, err
@@ -723,6 +764,7 @@ func (r *Renderer) Sync(dev ssot.Device, req proto.SyncRequest) (*proto.SyncResp
 		Checks:           checksOf(want, state),
 		ProjectDocuments: scope,
 		ProjectGrants:    grants,
+		DisabledHosts:    &respDisabled,
 	}, nil
 }
 

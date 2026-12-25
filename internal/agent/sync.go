@@ -65,6 +65,9 @@ type Options struct {
 	//
 	// 服务端下发 0 表示它没有给出有效值，此时不调用本回调，代理继续用默认值。
 	OnUpdateInterval func(sec int)
+	// OnDisabledHosts 非空时，在云端下发的禁用内置 IDE 列表发生变化后调用，
+	// 供代理实时同步/移除用户级 `dec_vault` MCP 条目。
+	OnDisabledHosts func(disabled []string)
 }
 
 // Notifier 是系统通知接口，便于在无桌面环境下降级为空实现。
@@ -105,7 +108,10 @@ type Syncer struct {
 	// 只用于本机页面展示"当前生效的间隔"。0 表示还没握手成功过。
 	updateIntervalSec int
 	// lastLoggedErr 是上一次写入日志的同步失败原因，用于去重。
-	lastLoggedErr string
+	lastLoggedErr      string
+	disabledHosts      []string
+	disabledHostsKnown bool
+	onDisabledHosts    func([]string)
 }
 
 // NewSyncer 构造同步器。
@@ -158,6 +164,68 @@ func (s *Syncer) SetProjects(projects []Project) {
 	s.projectMu.Lock()
 	defer s.projectMu.Unlock()
 	s.setProjectsLocked(projects)
+}
+
+// SetOnDisabledHosts 设置禁用内置 IDE 变更回调（用于代理启动监听地址后接入）。
+func (s *Syncer) SetOnDisabledHosts(fn func([]string)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onDisabledHosts = fn
+}
+
+func (s *Syncer) currentDisabledHosts() *[]string {
+	s.mu.Lock()
+	known := s.disabledHostsKnown
+	cur := append([]string(nil), s.disabledHosts...)
+	s.mu.Unlock()
+	if !known && s.opts.StateDir != "" {
+		if loaded, ok, err := LoadDisabledHosts(s.opts.StateDir); err == nil && ok {
+			s.mu.Lock()
+			if !s.disabledHostsKnown {
+				s.disabledHosts = loaded
+				s.disabledHostsKnown = true
+			}
+			known = s.disabledHostsKnown
+			cur = append([]string(nil), s.disabledHosts...)
+			s.mu.Unlock()
+		}
+	}
+	if !known {
+		return nil
+	}
+	if cur == nil {
+		cur = []string{}
+	}
+	return &cur
+}
+
+func (s *Syncer) applyDisabledHosts(incoming *[]string) {
+	if incoming == nil {
+		return
+	}
+	next := normalizeHostList(*incoming)
+	s.mu.Lock()
+	changed := !s.disabledHostsKnown || !slices.Equal(s.disabledHosts, next)
+	if changed {
+		s.disabledHosts = next
+		s.disabledHostsKnown = true
+	}
+	fn := s.onDisabledHosts
+	if fn == nil {
+		fn = s.opts.OnDisabledHosts
+	}
+	s.mu.Unlock()
+	if !changed {
+		return
+	}
+	if s.opts.StateDir != "" {
+		if err := SaveDisabledHosts(s.opts.StateDir, next); err != nil {
+			s.opts.Logf("保存禁用 IDE 配置失败: %v", err)
+		}
+	}
+	if fn != nil {
+		fn(append([]string(nil), next...))
+	}
 }
 
 // SaveProjects 在同步器的 projectMu 保护下保存本机项目授权并刷新投影。
@@ -447,6 +515,7 @@ func (s *Syncer) syncOnce(ctx context.Context) error {
 		WaitSeconds:    int(s.opts.LongPoll / time.Second),
 		Roots:          CredentialRoots(),
 		GuardedDeletes: true,
+		DisabledHosts:  s.currentDisabledHosts(),
 	}
 
 	// 长轮询会挂起最多 LongPoll 秒。这期间如果用户在本机改了落点，
@@ -477,6 +546,8 @@ func (s *Syncer) syncOnce(ctx context.Context) error {
 	s.checks = resp.Checks
 	s.mu.Unlock()
 
+	s.applyDisabledHosts(resp.DisabledHosts)
+
 	s.projectMu.Lock()
 	s.reloadProjectsLocked()
 	grantsChanged := s.applyProjectGrantsLocked(resp.ProjectGrants)
@@ -494,6 +565,7 @@ func (s *Syncer) syncOnce(ctx context.Context) error {
 	_ = grantsChanged
 
 	results, rev := s.applyBatch(*resp.Batch)
+	s.updateChecksFromAck(results)
 	s.projectMu.Unlock()
 	s.markOK(rev)
 	s.deliverAlerts(resp.Alerts)
@@ -817,6 +889,31 @@ func (s *Syncer) applyBatch(b proto.Batch) ([]proto.AckResult, string) {
 		results = append(results, proto.AckResult{ID: f.ID, OK: true, Notes: res.Warnings})
 	}
 	return results, b.Revision
+}
+
+// updateChecksFromAck 用刚刚回执成功的实际落点路径刷新内存核对清单，
+// 避免宿主禁用/增减目标后，下一轮对账仍拿着旧路径计算哈希而多触发一次重写。
+func (s *Syncer) updateChecksFromAck(results []proto.AckResult) {
+	if len(results) == 0 {
+		return
+	}
+	byID := make(map[string]proto.AckResult, len(results))
+	for _, r := range results {
+		if r.OK && r.Hash != "" && len(r.Paths) > 0 {
+			byID[r.ID] = r
+		}
+	}
+	if len(byID) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.checks {
+		if r, ok := byID[s.checks[i].ID]; ok {
+			s.checks[i].Paths = append([]string(nil), r.Paths...)
+			s.checks[i].Hash = r.Hash
+		}
+	}
 }
 
 func syncLandingSlot(path string, f proto.File) string {

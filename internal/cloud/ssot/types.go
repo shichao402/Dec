@@ -237,6 +237,8 @@ type Device struct {
 	LastSeen *time.Time `json:"last_seen,omitempty"`
 	// UserBundles 是这台设备用户平面订阅的 bundle。
 	UserBundles []string `json:"user_bundles,omitempty"`
+	// DisabledHosts 是这台设备显式关闭的内置 IDE 宿主标识列表（黑名单语义，空表示全部启用）。
+	DisabledHosts []string `json:"disabled_hosts,omitempty"`
 	// NeedsReenroll 表示签发它的服务端 CA 已被宣告丢失并重建（ADR 0052）。
 	//
 	// 这台设备的旧证书已经验不过了，但记录不删：同一把设备公钥重新登记时

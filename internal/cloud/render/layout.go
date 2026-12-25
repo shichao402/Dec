@@ -14,6 +14,7 @@ package render
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/shichao402/Dec/internal/cloud/assets"
 	"github.com/shichao402/Dec/internal/cloud/ssot"
@@ -54,6 +55,71 @@ var allHosts = []string{"cursor", "claude", "codebuddy", "codex", "with", "antig
 // 两种落盘方式，没有 TOML 段合并，所以这里不参与 MCP 下发。
 // 需要覆盖 Codex 时再给协议加一个 toml_section 格式，不要在渲染层假装它是 JSON。
 var jsonKeyHosts = []string{"cursor", "claude", "codebuddy", "with", "antigravity"}
+
+// hostLabels 与 internal/agent/host.go 的展示名保持一致，供设备视角渲染开关列表。
+var hostLabels = map[string]string{
+	"antigravity": "Antigravity",
+	"claude":      "Claude Code",
+	"codebuddy":   "CodeBuddy",
+	"codex":       "Codex",
+	"cursor":      "Cursor",
+	"with":        "With",
+}
+
+// SupportedHosts 返回内置支持的全部 IDE 宿主清单（按标识排序）。
+func SupportedHosts() []proto.HostInfo {
+	out := make([]proto.HostInfo, 0, len(allHosts))
+	for _, name := range allHosts {
+		label := hostLabels[name]
+		if label == "" {
+			label = name
+		}
+		out = append(out, proto.HostInfo{Name: name, Label: label})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// KnownHost 报告 name 是否为受支持的内置 IDE 宿主（不含 dec/ssh/files/secrets 等自有根）。
+func KnownHost(name string) bool {
+	return knownHost(name)
+}
+
+// NormalizeDisabledHosts 校验并规范化禁用宿主列表（去空白、小写、去重并排序）。
+func NormalizeDisabledHosts(hosts []string) ([]string, error) {
+	if len(hosts) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]bool, len(hosts))
+	var out []string
+	for _, raw := range hosts {
+		name := strings.ToLower(strings.TrimSpace(raw))
+		if name == "" {
+			continue
+		}
+		if !knownHost(name) {
+			return nil, fmt.Errorf("%w: 不支持的内置 IDE 宿主 %q", assets.ErrSchema, raw)
+		}
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func disabledHostSet(disabled []string) map[string]bool {
+	if len(disabled) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(disabled))
+	for _, h := range disabled {
+		out[strings.ToLower(strings.TrimSpace(h))] = true
+	}
+	return out
+}
 
 func knownHost(name string) bool {
 	for _, h := range allHosts {

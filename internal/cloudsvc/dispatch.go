@@ -216,6 +216,8 @@ func (s *Server) run(r *http.Request, req *proto.Request, payload any, dev ssot.
 		return s.mSetDeviceKind(req, payload, dev)
 	case proto.MethodRenameDevice:
 		return s.mRenameDevice(req, payload, dev)
+	case proto.MethodSetDeviceHosts:
+		return s.mSetDeviceHosts(req, payload, dev)
 	case proto.MethodDeviceDetail:
 		return s.mDeviceDetail(req, payload, dev)
 	case proto.MethodRotationList:

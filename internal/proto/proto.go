@@ -84,6 +84,8 @@ const (
 	MethodSetDeviceKind Method = "set_device_kind"
 	// MethodRenameDevice 修改设备可读名称。
 	MethodRenameDevice Method = "rename_device"
+	// MethodSetDeviceHosts 设置设备关闭的内置 IDE 宿主列表。
+	MethodSetDeviceHosts Method = "set_device_hosts"
 	// MethodDeviceDetail 返回单台设备的聚合管理视图（资产、项目、授权、密钥、覆盖与告警）。
 	MethodDeviceDetail Method = "device_detail"
 	// MethodRotationList 吊销后的密钥轮换清单（需求 18.11）。
@@ -358,6 +360,8 @@ type SyncRequest struct {
 	GuardedDeletes bool                `json:"guarded_deletes,omitempty"`
 	ProjectStates  []LocalProjectState `json:"project_states,omitempty"`
 	HomeDir        string              `json:"home_dir,omitempty"`
+	// DisabledHosts 是代理当前已应用的禁用内置 IDE 列表，供服务端判断是否需要立即下发更新。
+	DisabledHosts *[]string `json:"disabled_hosts,omitempty"`
 }
 
 // LocalProject 是代理侧的项目登记投影。
@@ -399,6 +403,8 @@ type SyncResponse struct {
 	Checks           []ManifestEntry         `json:"checks,omitempty"`
 	ProjectDocuments *ProjectDocuments       `json:"project_documents,omitempty"`
 	ProjectGrants    []ProjectGrantDirective `json:"project_grants,omitempty"`
+	// DisabledHosts 是服务端权威的禁用内置 IDE 列表；指针类型用于区分「显式清空为全部启用」和「旧服务端未下发」。
+	DisabledHosts *[]string `json:"disabled_hosts,omitempty"`
 }
 
 // Alert 是一条下发给设备的告警。
@@ -706,6 +712,8 @@ type DeviceInfo struct {
 	ReportedVersion string     `json:"reported_version,omitempty"`
 	CertNotAfter    time.Time  `json:"cert_not_after"`
 	UserBundles     []string   `json:"user_bundles,omitempty"`
+	// DisabledHosts 是这台设备显式关闭的内置 IDE 列表（空表示全部启用）。
+	DisabledHosts []string `json:"disabled_hosts,omitempty"`
 	// Drift 是与云端期望状态的差异条数。
 	Drift int `json:"drift"`
 	// TooOld 是因代理版本过低、不支持其落点根而未下发的条目数。

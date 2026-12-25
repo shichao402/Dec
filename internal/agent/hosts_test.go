@@ -670,6 +670,107 @@ func TestUpsertJSONDoesNotAddDisabled(t *testing.T) {
 	}
 }
 
+func TestSyncHostsWithDisabledAndPersistence(t *testing.T) {
+	home := t.TempDir()
+	cursorDir := filepath.Join(home, ".cursor")
+	if err := os.MkdirAll(cursorDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cursorMCP := filepath.Join(cursorDir, "mcp.json")
+	if err := os.WriteFile(cursorMCP, []byte(`{"mcpServers":{"other":{"url":"https://other.example/mcp"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 启用状态下写入 cursor；未安装的 claude 不创建目录。
+	res := syncHostsWithDisabled(DefaultHosts(home), "http://127.0.0.1:43679/mcp", nil)
+	byName := map[string]HostResult{}
+	for _, r := range res {
+		byName[r.Name] = r
+	}
+	if byName["cursor"].Status != HostWritten {
+		t.Fatalf("cursor 应已写入，实际 %+v", byName["cursor"])
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude")); !os.IsNotExist(err) {
+		t.Fatal("未安装的 claude 不应被创建目录")
+	}
+
+	// 2. 禁用 cursor 与未安装的 claude：cursor 移除 dec_vault 且保留 other。
+	res2 := syncHostsWithDisabled(DefaultHosts(home), "http://127.0.0.1:43679/mcp", []string{"Cursor", "claude"})
+	byName = map[string]HostResult{}
+	for _, r := range res2 {
+		byName[r.Name] = r
+	}
+	if byName["cursor"].Status != HostRemoved {
+		t.Fatalf("cursor 禁用后应返回 HostRemoved，实际 %+v", byName["cursor"])
+	}
+	if byName["claude"].Status != HostSkipped {
+		t.Fatalf("未安装的 claude 禁用后应跳过，实际 %+v", byName["claude"])
+	}
+	data, err := os.ReadFile(cursorMCP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "dec_vault") || !strings.Contains(string(data), `"other"`) {
+		t.Fatalf("cursor mcp.json 应移除 dec_vault 并保留 other:\n%s", data)
+	}
+
+	// 3. 再次禁用 cursor：已无 dec_vault，应跳过而不是重写文件。
+	res3 := syncHostsWithDisabled(DefaultHosts(home), "http://127.0.0.1:43679/mcp", []string{"cursor"})
+	for _, r := range res3 {
+		if r.Name == "cursor" && r.Status != HostSkipped {
+			t.Fatalf("重复禁用已无条目的 cursor 应跳过，实际 %+v", r)
+		}
+	}
+
+	// 4. 持久化往返。
+	stateDir := t.TempDir()
+	if _, known, err := LoadDisabledHosts(stateDir); err != nil || known {
+		t.Fatalf("初始应为 unknown: known=%v err=%v", known, err)
+	}
+	if err := SaveDisabledHosts(stateDir, []string{"Cursor", " codex ", "cursor"}); err != nil {
+		t.Fatal(err)
+	}
+	got, known, err := LoadDisabledHosts(stateDir)
+	if err != nil || !known {
+		t.Fatalf("读取失败: known=%v err=%v", known, err)
+	}
+	if strings.Join(got, ",") != "codex,cursor" {
+		t.Fatalf("持久化结果异常: %v", got)
+	}
+	if err := SaveDisabledHosts(stateDir, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, known, err = LoadDisabledHosts(stateDir)
+	if err != nil || !known || len(got) != 0 {
+		t.Fatalf("清空后应为 known=true 且为空: got=%v known=%v err=%v", got, known, err)
+	}
+}
+
+func TestSyncerAppliesDisabledHostsCallback(t *testing.T) {
+	stateDir := t.TempDir()
+	var calls [][]string
+	s := &Syncer{
+		opts: Options{
+			StateDir: stateDir,
+			Logf:     func(string, ...any) {},
+		},
+	}
+	s.SetOnDisabledHosts(func(disabled []string) {
+		calls = append(calls, disabled)
+	})
+	first := []string{"cursor"}
+	s.applyDisabledHosts(&first)
+	s.applyDisabledHosts(&first) // 相同内容不重复触发。
+	if len(calls) != 1 || strings.Join(calls[0], ",") != "cursor" {
+		t.Fatalf("首次回调异常: %v", calls)
+	}
+	empty := []string{}
+	s.applyDisabledHosts(&empty)
+	if len(calls) != 2 || len(calls[1]) != 0 {
+		t.Fatalf("清空回调异常: %v", calls)
+	}
+}
+
 // TestUpsertJSONMigratesLegacyName 验证旧名 dec 迁到 dec_vault（ADR 0055）。
 //
 // 只写新名不删旧名，宿主里会剩一条地址过期的 dec，AI 看到两个同类入口，

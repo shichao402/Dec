@@ -418,6 +418,7 @@ func TestAdminDeviceViewTab(t *testing.T) {
 		"dvSetDeviceKind":      "set_device_kind",
 		"dvRevokeDevice":       "revoke_device",
 		"dvEditUserSubs":       "set_subscriptions",
+		"dvEditDeviceHosts":    "set_device_hosts",
 		"dvNewBundle":          "write_asset",
 		"dvAddBundleFile":      "cfDvNewPath",
 		"dvAddBundleFileItem":  "write_asset",
@@ -495,7 +496,7 @@ func TestAdminDeviceViewTab(t *testing.T) {
 		t.Fatal("设备视角查看明文应带上理由")
 	}
 
-	for _, fn := range []string{"renderDvDeviceBar", "renderDvMain", "renderDvAssetsTab", "renderDvProjectsTab", "renderDvBundlePage", "renderDvBundleSecretsHTML", "renderDvSecretsTab", "renderDvStatusTab"} {
+	for _, fn := range []string{"renderDvDeviceBar", "renderDvHostsBar", "renderDvMain", "renderDvAssetsTab", "renderDvProjectsTab", "renderDvBundlePage", "renderDvBundleSecretsHTML", "renderDvSecretsTab", "renderDvStatusTab"} {
 		fnSrc := funcBody(t, adminJS, fn)
 		if fnSrc == "" {
 			t.Fatalf("找不到函数 %s", fn)

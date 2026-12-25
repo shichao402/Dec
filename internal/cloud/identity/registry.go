@@ -151,6 +151,21 @@ func (r *Registry) Rename(id, name string, author ssot.Author) (ssot.Device, err
 	})
 }
 
+// SetDisabledHosts 更新设备显式关闭的内置 IDE 宿主列表（黑名单语义，空表示全部启用）。
+func (r *Registry) SetDisabledHosts(id string, disabled []string, author ssot.Author) (ssot.Device, error) {
+	msg := fmt.Sprintf("设备 %s 启用全部内置 IDE", id)
+	if len(disabled) > 0 {
+		msg = fmt.Sprintf("设备 %s 关闭内置 IDE：%s", id, strings.Join(disabled, ", "))
+	}
+	return r.Update(id, author, msg, func(d *ssot.Device) {
+		if len(disabled) == 0 {
+			d.DisabledHosts = nil
+		} else {
+			d.DisabledHosts = append([]string(nil), disabled...)
+		}
+	})
+}
+
 // Renew 续签证书信息。
 func (r *Registry) Renew(id, serial string, notAfter time.Time, fingerprint string, author ssot.Author) (ssot.Device, error) {
 	return r.Update(id, author, fmt.Sprintf("续签设备 %s 证书", id), func(d *ssot.Device) {

@@ -2173,6 +2173,22 @@ function renderDvMain() {
   if (dvSubTab === 'status') renderDvStatusTab();
 }
 
+function renderDvHostsBar(dev, supportedHosts) {
+  const hosts = supportedHosts || [];
+  if (!hosts.length) return '';
+  const disabledSet = {};
+  for (const h of (dev.disabled_hosts || [])) disabledSet[h] = true;
+  const chips = hosts.map((h) => {
+    const off = !!disabledSet[h.name];
+    return '<span class="tag ' + (off ? 'off' : 'ok') + '" title="' + esc(h.name + (off ? '（已关闭）' : '（已启用）')) + '">' + esc(h.label || h.name) + '</span>';
+  }).join('');
+  const enabledCount = hosts.filter((h) => !disabledSet[h.name]).length;
+  return '<div class="dv-stat-bar">' +
+    '<div class="dv-host-chips"><span style="color:var(--mut);font-size:12px">启用 IDE（' + esc(enabledCount) + '/' + esc(hosts.length) + '）</span>' + chips + '</div>' +
+    (dev.revoked ? '' : '<button type="button" class="act" id="dvEditHostsBtn">管理 IDE</button>') +
+    '</div>';
+}
+
 function renderDvAssetsTab() {
   const d = dvDetail;
   const dev = d.device;
@@ -2180,6 +2196,7 @@ function renderDvAssetsTab() {
   const userBundles = d.user_bundles || [];
   const items = d.items || [];
   const issues = items.filter((it) => it.status !== 'landed');
+  const supportedHosts = d.supported_hosts || [];
 
   let summaryHTML = '';
   if (issues.length > 0) {
@@ -2233,7 +2250,10 @@ function renderDvAssetsTab() {
   }
   userHTML += '</div>';
 
-  body.innerHTML = summaryHTML + userHTML;
+  body.innerHTML = summaryHTML + renderDvHostsBar(dev, supportedHosts) + userHTML;
+
+  const editHostsBtn = $('dvEditHostsBtn');
+  if (editHostsBtn) editHostsBtn.addEventListener('click', () => dvEditDeviceHosts(dev, supportedHosts));
 
   const gotoIssues = $('dvGotoDiagIssues');
   if (gotoIssues) gotoIssues.addEventListener('click', () => {
@@ -2689,11 +2709,19 @@ function renderDvStatusTab() {
   const alignCls = aligned === true ? 'ok' : (aligned === false ? 'bad' : '');
   const body = $('dvTabBody');
 
+  const hosts = d.supported_hosts || [];
+  const disabledSet = {};
+  for (const h of (dev.disabled_hosts || [])) disabledSet[h] = true;
+  const offLabels = hosts.filter((h) => disabledSet[h.name]).map((h) => h.label || h.name);
+  const ideSummary = !hosts.length ? '—' :
+    (offLabels.length ? (hosts.length - offLabels.length) + '/' + hosts.length + '（已关闭：' + offLabels.join('、') + '）' : '全部（' + hosts.length + '/' + hosts.length + '）');
+
   const info = '<div class="card"><h3>设备运行信息</h3>' +
     row('设备名称', dev.name || '（未命名）') +
     row('设备 ID', dev.id) +
     row('设备类型', kindText) +
     row('平台', (dev.os || '?') + ' / ' + (dev.arch || '?')) +
+    row('启用 IDE', ideSummary) +
     row('在线状态', dev.revoked ? '已吊销' : (dev.online ? '在线' : '离线'), dev.revoked ? 'bad' : (dev.online ? 'ok' : 'warn')) +
     row('代理版本', dev.reported_version || '—') +
     row('版本对齐', alignText, alignCls) +
@@ -2829,6 +2857,27 @@ function dvEditUserSubs(dev, userBundles) {
     await api('set_subscriptions', { device_id: dev.id, bundles: picked });
     await loadDvDetail(dev.id, false);
   }, { okText: '保存', extraHTML: extra });
+}
+
+function dvEditDeviceHosts(dev, supportedHosts) {
+  const hosts = supportedHosts || [];
+  if (!hosts.length) return;
+  const disabledSet = {};
+  for (const h of (dev.disabled_hosts || [])) disabledSet[h] = true;
+  let extra = '<label>勾选「' + esc(dev.name || dev.id) + '」要启用的内置 IDE（取消勾选即关闭）</label>';
+  for (const h of hosts) {
+    extra += '<div class="row"><span class="k">' + esc(h.label || h.name) +
+      ' <span class="mono" style="color:var(--mut);font-size:12px">' + esc(h.name) + '</span></span>' +
+      '<input type="checkbox" id="dvHost-' + esc(h.name) + '"' + (disabledSet[h.name] ? '' : ' checked') + ' style="width:auto"></div>';
+  }
+  confirmDo('管理设备启用的 IDE',
+    '取消勾选后，目标设备会在下次对账时自动安全清理该 IDE 下未被修改的 Dec 托管副本（不动用户自有文件），并移除 dec_vault MCP 条目。未来新增的内置 IDE 默认启用。',
+    async () => {
+      const disabled = hosts.filter((h) => !$('dvHost-' + h.name).checked).map((h) => h.name);
+      await api('set_device_hosts', { device_id: dev.id, disabled_hosts: disabled });
+      dvScheduleFollowUp(dev.id);
+      await loadDvDetail(dev.id, false);
+    }, { okText: '保存', extraHTML: extra });
 }
 
 function dvNewBundle() {

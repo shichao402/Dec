@@ -153,6 +153,8 @@ dialog::backdrop { background:rgba(0,0,0,.4); }
 .dv-sub-ico.on { color:var(--ok); }
 .dv-sub-ico.off { color:var(--mut); opacity:.5; }
 .dv-bundle-cell { white-space:nowrap; }
+.dv-host-chips { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.tag.off { opacity:.55; text-decoration:line-through; }
 </style>
 </head>
 <body>

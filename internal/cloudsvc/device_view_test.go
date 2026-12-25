@@ -282,3 +282,95 @@ func TestHasPendingGrantWork(t *testing.T) {
 		t.Fatal("已撤销且本机不存在的项目不应返回 true")
 	}
 }
+
+func TestSetDeviceHostsPermissionsAndValidation(t *testing.T) {
+	h := newHarnessWithRootKey(t, "1.0.0")
+	adminCert := h.registerDevice("dev-mac", "MacBook")
+	recvCert := h.registerReceiver("dev-recv", "Recv")
+
+	// 1. 只接收设备无权修改。
+	if resp := h.postTLS(adminRequest(t, proto.MethodSetDeviceHosts, &proto.SetDeviceHostsRequest{
+		DeviceID: "dev-recv", DisabledHosts: []string{"cursor"},
+	}), recvCert); resp.OK || resp.Code != proto.ErrForbidden {
+		t.Fatalf("只接收设备调用 set_device_hosts 应拒绝，实际 %+v", resp)
+	}
+
+	// 2. MCP 来源无权修改。
+	if resp := h.postTLS(mcpRequest(t, proto.MethodSetDeviceHosts, &proto.SetDeviceHostsRequest{
+		DeviceID: "dev-recv", DisabledHosts: []string{"cursor"},
+	}), adminCert); resp.OK || resp.Code != proto.ErrForbidden {
+		t.Fatalf("MCP 来源调用 set_device_hosts 应拒绝，实际 %+v", resp)
+	}
+
+	// 3. 拒绝未知宿主与非 IDE 根。
+	for _, bad := range []string{"unknown", "dec", "ssh", "files", "secrets"} {
+		if resp := h.postTLS(adminRequest(t, proto.MethodSetDeviceHosts, &proto.SetDeviceHostsRequest{
+			DeviceID: "dev-recv", DisabledHosts: []string{bad},
+		}), adminCert); resp.OK || resp.Code != proto.ErrInvalid {
+			t.Fatalf("应拒绝非法宿主 %q，实际 %+v", bad, resp)
+		}
+	}
+
+	// 4. 我的设备管理面可正常设置，并自动规范化大小写、去重与排序。
+	resp := h.postTLS(adminRequest(t, proto.MethodSetDeviceHosts, &proto.SetDeviceHostsRequest{
+		DeviceID: "dev-recv", DisabledHosts: []string{"Cursor", " codex ", "cursor"},
+	}), adminCert)
+	if !resp.OK {
+		t.Fatalf("set_device_hosts 失败: %+v", resp)
+	}
+	var updated proto.DeviceInfo
+	if err := json.Unmarshal(resp.Payload, &updated); err != nil {
+		t.Fatalf("解析 DeviceInfo 失败: %v", err)
+	}
+	if len(updated.DisabledHosts) != 2 || updated.DisabledHosts[0] != "codex" || updated.DisabledHosts[1] != "cursor" {
+		t.Fatalf("DisabledHosts 规范化异常: %+v", updated.DisabledHosts)
+	}
+
+	// 5. device_detail 返回 supported_hosts 与 disabled_hosts。
+	detResp := h.postTLS(adminRequest(t, proto.MethodDeviceDetail, &proto.DeviceDetailRequest{DeviceID: "dev-recv"}), adminCert)
+	if !detResp.OK {
+		t.Fatalf("device_detail 失败: %+v", detResp)
+	}
+	var detail proto.DeviceDetailResponse
+	if err := json.Unmarshal(detResp.Payload, &detail); err != nil {
+		t.Fatalf("解析 device_detail 失败: %v", err)
+	}
+	if len(detail.SupportedHosts) != 6 {
+		t.Fatalf("supported_hosts 数量应为 6，实际 %+v", detail.SupportedHosts)
+	}
+	if len(detail.Device.DisabledHosts) != 2 {
+		t.Fatalf("detail.Device.DisabledHosts 异常: %+v", detail.Device.DisabledHosts)
+	}
+
+	// 6. mSync 在无 Batch 时也返回 DisabledHosts 且不 panic。
+	syncReq, err := proto.WithPayload(proto.MethodSync, proto.SourceAgent, &proto.SyncRequest{WaitSeconds: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	syncReq.Protocol = proto.Version
+	syncReq.RequestedVersion = "1.0.0"
+	syncResp := h.postTLS(syncReq, recvCert)
+	if !syncResp.OK {
+		t.Fatalf("sync 失败: %+v", syncResp)
+	}
+	var sr proto.SyncResponse
+	if err := json.Unmarshal(syncResp.Payload, &sr); err != nil {
+		t.Fatalf("解析 SyncResponse 失败: %v", err)
+	}
+	if sr.DisabledHosts == nil || len(*sr.DisabledHosts) != 2 {
+		t.Fatalf("SyncResponse.DisabledHosts 异常: %v", sr.DisabledHosts)
+	}
+
+	// 7. hasPendingHostWork 判定。
+	empty := []string{}
+	cur := []string{"codex", "cursor"}
+	if !hasPendingHostWork(nil, &cur) {
+		t.Fatal("未上报过时应返回 true")
+	}
+	if hasPendingHostWork(&cur, &cur) {
+		t.Fatal("已一致时应返回 false")
+	}
+	if !hasPendingHostWork(&cur, &empty) {
+		t.Fatal("清空禁用列表时应返回 true")
+	}
+}

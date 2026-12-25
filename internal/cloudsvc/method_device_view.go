@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/shichao402/Dec/internal/cloud/audit"
+	"github.com/shichao402/Dec/internal/cloud/render"
 	"github.com/shichao402/Dec/internal/cloud/ssot"
 	"github.com/shichao402/Dec/internal/proto"
 )
@@ -51,6 +52,7 @@ func (s *Server) buildDeviceInfo(d ssot.Device, seen map[string]time.Time, now t
 		ReportedVersion: d.ReportedVersion,
 		CertNotAfter:    d.CertNotAfter,
 		UserBundles:     d.UserBundles,
+		DisabledHosts:   d.DisabledHosts,
 		NeedsReenroll:   d.NeedsReenroll,
 	}
 	if at, ok := seen[d.ID]; ok {
@@ -130,6 +132,34 @@ func (s *Server) mRenameDevice(req *proto.Request, payload any, dev ssot.Device)
 	s.NotifyChanged()
 	s.recordRevision(nil, audit.EventDeviceKind, dev, req, updated.ID,
 		"设备改名为 "+updated.Name, s.store.Head(), true)
+	seen := s.notify.Devices()
+	info := s.buildDeviceInfo(updated, seen, time.Now())
+	return okPayload(req.ID, &info)
+}
+
+// mSetDeviceHosts 设置某台设备显式关闭的内置 IDE 宿主列表（黑名单语义）。
+func (s *Server) mSetDeviceHosts(req *proto.Request, payload any, dev ssot.Device) *proto.Response {
+	in, ok := payload.(*proto.SetDeviceHostsRequest)
+	if !ok {
+		return proto.Fail(req.ID, proto.ErrInvalid, "set_device_hosts 载荷类型错误")
+	}
+	if err := requireMineDeviceAdmin(req.Source, dev); err != nil {
+		return proto.Fail(req.ID, proto.ErrForbidden, err.Error())
+	}
+	disabled, err := render.NormalizeDisabledHosts(in.DisabledHosts)
+	if err != nil {
+		return failFromError(req.ID, err)
+	}
+	updated, err := s.reg.SetDisabledHosts(strings.TrimSpace(in.DeviceID), disabled, authorOf(req.Source, dev))
+	if err != nil {
+		return failFromError(req.ID, err)
+	}
+	s.NotifyChanged()
+	detail := "启用全部内置 IDE"
+	if len(disabled) > 0 {
+		detail = "关闭内置 IDE：" + strings.Join(disabled, ", ")
+	}
+	s.recordRevision(nil, audit.EventDeviceKind, dev, req, updated.ID, detail, s.store.Head(), true)
 	seen := s.notify.Devices()
 	info := s.buildDeviceInfo(updated, seen, time.Now())
 	return okPayload(req.ID, &info)
@@ -261,6 +291,7 @@ func (s *Server) mDeviceDetail(req *proto.Request, payload any, dev ssot.Device)
 	return okPayload(req.ID, &proto.DeviceDetailResponse{
 		Device:          info,
 		RequiredVersion: s.cfg.RequiredVersion,
+		SupportedHosts:  render.SupportedHosts(),
 		Projects:        projects,
 		UserBundles:     userBundles,
 		ProjectBundles:  projectBundles,

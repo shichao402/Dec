@@ -68,6 +68,7 @@ var methods = map[Method]func() any{
 	MethodRevokeDevice:     func() any { return &RevokeRequest{} },
 	MethodSetDeviceKind:    func() any { return &SetDeviceKindRequest{} },
 	MethodRenameDevice:     func() any { return &RenameDeviceRequest{} },
+	MethodSetDeviceHosts:   func() any { return &SetDeviceHostsRequest{} },
 	MethodDeviceDetail:     func() any { return &DeviceDetailRequest{} },
 	MethodRotationList:     func() any { return &struct{}{} },
 	MethodProjects:         func() any { return &struct{}{} },
