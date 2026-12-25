@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -92,6 +93,11 @@ items:
 
 	stateDir := t.TempDir()
 	s, home := newTestSyncer(t, srv, nil)
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", home)
+	} else {
+		t.Setenv("HOME", home)
+	}
 	s.opts.StateDir = stateDir
 	s.opts.ReadProjects = func() ([]Project, error) { return LoadProjects(stateDir) }
 	s.opts.SaveProjects = func(ps []Project) error { return SaveProjects(stateDir, ps) }
