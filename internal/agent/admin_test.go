@@ -458,9 +458,23 @@ func TestAdminDeviceViewTab(t *testing.T) {
 	if !strings.Contains(main, "renderDvBundlePage()") {
 		t.Fatal("renderDvMain 应在打开 bundle 时切入二级页 renderDvBundlePage")
 	}
+	assetsTab := funcBody(t, adminJS, "renderDvAssetsTab")
+	if strings.Contains(assetsTab, "<th>条目</th>") {
+		t.Fatal("设备视角 Bundle 表不应再保留独立的「条目」列")
+	}
+	subIcon := funcBody(t, adminJS, "dvSubIcon")
+	if !strings.Contains(subIcon, "<svg") || strings.Contains(subIcon, "http://") || strings.Contains(subIcon, "https://") {
+		t.Fatal("dvSubIcon 应使用纯本地内联 SVG 图标")
+	}
 	bpage := funcBody(t, adminJS, "renderDvBundlePage")
-	if !strings.Contains(bpage, `id="dvBundleBack"`) {
-		t.Fatal("二级页 renderDvBundlePage 缺少返回按钮 dvBundleBack")
+	for _, want := range []string{`id="dvBundleBack"`, `data-bv-tab="edit"`, `data-bv-tab="secrets"`, `data-bv-tab="landing"`} {
+		if !strings.Contains(bpage, want) {
+			t.Fatalf("二级页 renderDvBundlePage 缺少 %s", want)
+		}
+	}
+	bsec := funcBody(t, adminJS, "renderDvBundleSecretsHTML")
+	if strings.Contains(bsec, "read_secret") || strings.Contains(bsec, ".value") {
+		t.Fatal("二级页引用密钥列表不应读取或渲染明文值")
 	}
 	statusTab := funcBody(t, adminJS, "renderDvStatusTab")
 	for _, want := range []string{`id="dvDiagDetails"`, `id="dvDiagSearch"`, `renderDvDiagListHTML(`} {
@@ -481,7 +495,7 @@ func TestAdminDeviceViewTab(t *testing.T) {
 		t.Fatal("设备视角查看明文应带上理由")
 	}
 
-	for _, fn := range []string{"renderDvDeviceBar", "renderDvMain", "renderDvAssetsTab", "renderDvProjectsTab", "renderDvBundlePage", "renderDvSecretsTab", "renderDvStatusTab"} {
+	for _, fn := range []string{"renderDvDeviceBar", "renderDvMain", "renderDvAssetsTab", "renderDvProjectsTab", "renderDvBundlePage", "renderDvBundleSecretsHTML", "renderDvSecretsTab", "renderDvStatusTab"} {
 		fnSrc := funcBody(t, adminJS, fn)
 		if fnSrc == "" {
 			t.Fatalf("找不到函数 %s", fn)

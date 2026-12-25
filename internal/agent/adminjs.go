@@ -2029,6 +2029,79 @@ function dvStatsBadge(st, emptyText) {
   return '<span class="tag ok">已落地 ' + esc(st.landed) + '/' + esc(st.total) + '</span>';
 }
 
+function dvRatioBadge(st, emptyText) {
+  if (!st.total) return '<span class="tag">' + esc(emptyText || '—') + '</span>';
+  if (st.issues > 0) {
+    return '<span class="tag warn" title="已落地 ' + esc(st.landed) + ' / 共 ' + esc(st.total) + '，' + esc(st.issues) + ' 项异常">' +
+      esc(st.landed) + '/' + esc(st.total) + '</span>';
+  }
+  return '<span class="tag ok" title="全部已落地">' + esc(st.landed) + '/' + esc(st.total) + '</span>';
+}
+
+function dvSubIcon(subscribed, yesTitle, noTitle) {
+  if (subscribed) {
+    const label = yesTitle || '已订阅';
+    return '<span class="dv-sub-ico on" role="img" aria-label="' + esc(label) + '" title="' + esc(label) + '">' +
+      '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+      '<circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.5"/>' +
+      '<path d="M5 8.2L7 10.2L11.2 6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '</svg></span>';
+  }
+  const label = noTitle || '未订阅';
+  return '<span class="dv-sub-ico off" role="img" aria-label="' + esc(label) + '" title="' + esc(label) + '">' +
+    '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+    '<circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.5"/>' +
+    '</svg></span>';
+}
+
+function dvBundleSecrets(bundleName) {
+  const d = dvDetail || {};
+  const map = {};
+  for (const s of (d.secrets || [])) {
+    const refs = (s.all_refs && s.all_refs.length ? s.all_refs : (s.device_refs || []));
+    const matched = refs.filter((r) => r.bundle === bundleName);
+    if (!matched.length) continue;
+    map[s.name] = {
+      name: s.name,
+      notes: s.notes || '',
+      updated_at: s.updated_at,
+      delivered: !!s.delivered,
+      missing: !!s.missing,
+      needs_rotation: !!s.needs_rotation,
+      bundle_items: matched.map((r) => r.item)
+    };
+  }
+  const allBundles = (d.user_bundles || []).concat(d.project_bundles || []);
+  for (const b of allBundles) {
+    if (b.name !== bundleName) continue;
+    for (const sn of (b.secret_names || [])) {
+      if (!map[sn]) {
+        map[sn] = { name: sn, notes: '', delivered: false, missing: true, needs_rotation: false, bundle_items: [] };
+      }
+    }
+  }
+  const out = Object.keys(map).map((k) => map[k]);
+  out.sort((a, b) => {
+    if (a.missing !== b.missing) return a.missing ? -1 : 1;
+    if (a.needs_rotation !== b.needs_rotation) return a.needs_rotation ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+  return out;
+}
+
+function dvSecretCountCell(bundleName, returnTab) {
+  const list = dvBundleSecrets(bundleName);
+  if (!list.length) return '—';
+  const missing = list.filter((x) => x.missing).length;
+  const rotating = list.filter((x) => x.needs_rotation).length;
+  let extra = '';
+  if (missing > 0) extra = ' <span class="tag bad">缺 ' + esc(missing) + '</span>';
+  else if (rotating > 0) extra = ' <span class="tag bad">异常</span>';
+  return '<button type="button" class="dv-linkbtn" data-dv-open-bundle="' + esc(bundleName) +
+    '" data-dv-open-tab="' + esc(returnTab) + '" data-dv-open-view="secrets">' +
+    esc(list.length) + ' 条</button>' + extra;
+}
+
 function dvLogicalItemKey(it) {
   const kind = it.kind || 'file';
   const name = it.name || '';
@@ -2144,19 +2217,17 @@ function renderDvAssetsTab() {
   if (!userBundles.length) {
     userHTML += empty('还没有用户平面 bundle。');
   } else {
-    userHTML += '<table><thead><tr><th>Bundle</th><th>订阅</th><th>落盘状态</th><th>条目</th><th>引用密钥</th><th></th></tr></thead><tbody>';
+    userHTML += '<table><thead><tr><th>Bundle</th><th class="nowrap">订阅</th><th class="nowrap">落盘</th><th class="nowrap">密钥</th><th></th></tr></thead><tbody>';
     for (const b of userBundles) {
       const bItems = items.filter((it) => it.bundle === b.name && it.plane === 'user');
       const st = dvItemStats(bItems);
-      const secText = (b.secret_names || []).join('、');
-      const badge = b.subscribed ? dvStatsBadge(st, '无输出文件') : '<span class="tag">—</span>';
-      userHTML += '<tr><td class="mono">' + esc(b.name) +
+      const badge = b.subscribed ? dvRatioBadge(st, '0/0') : '<span class="tag">—</span>';
+      userHTML += '<tr><td class="mono dv-bundle-cell">' + esc(b.name) +
         (b.mirror ? ' <span class="tag">第三方 · 只读</span>' : '') + '</td>' +
-        '<td>' + (b.subscribed ? '<span class="tag ok">已订阅</span>' : '<span class="tag">未订阅</span>') + '</td>' +
+        '<td class="nowrap">' + dvSubIcon(b.subscribed, '已订阅', '未订阅') + '</td>' +
         '<td class="nowrap">' + badge + '</td>' +
-        '<td>' + esc(b.items || 0) + '</td>' +
-        '<td class="mono">' + esc(secText || '—') + '</td>' +
-        '<td class="nowrap"><button type="button" class="act" data-dv-open-bundle="' + esc(b.name) + '">浏览 / 编辑</button></td></tr>';
+        '<td class="nowrap">' + dvSecretCountCell(b.name, 'assets') + '</td>' +
+        '<td class="nowrap"><button type="button" class="act" data-dv-open-bundle="' + esc(b.name) + '" data-dv-open-tab="assets">浏览 / 编辑</button></td></tr>';
     }
     userHTML += '</tbody></table>';
   }
@@ -2183,7 +2254,7 @@ function renderDvAssetsTab() {
   $('dvNewBundleBtn').addEventListener('click', () => dvNewBundle());
   body.querySelectorAll('[data-dv-open-bundle]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      dvOpenBundle(btn.dataset.dvOpenBundle, 'assets', btn.dataset.dvOpenView || 'edit');
+      dvOpenBundle(btn.dataset.dvOpenBundle, btn.dataset.dvOpenTab || 'assets', btn.dataset.dvOpenView || 'edit');
     });
   });
 }
@@ -2240,15 +2311,17 @@ function renderDvProjectsTab() {
   if (!projBundles.length) {
     pbHTML += empty('还没有项目平面 bundle。');
   } else {
-    pbHTML += '<table><thead><tr><th>Bundle</th><th>订阅</th><th>条目</th><th>引用密钥</th><th></th></tr></thead><tbody>';
+    pbHTML += '<table><thead><tr><th>Bundle</th><th class="nowrap">订阅</th><th class="nowrap">落盘</th><th class="nowrap">密钥</th><th></th></tr></thead><tbody>';
     for (const b of projBundles) {
-      const secText = (b.secret_names || []).join('、');
-      pbHTML += '<tr><td class="mono">' + esc(b.name) +
+      const bItems = items.filter((it) => it.bundle === b.name && it.plane === 'project');
+      const st = dvItemStats(bItems);
+      const badge = b.subscribed ? dvRatioBadge(st, '0/0') : '<span class="tag">—</span>';
+      pbHTML += '<tr><td class="mono dv-bundle-cell">' + esc(b.name) +
         (b.mirror ? ' <span class="tag">第三方 · 只读</span>' : '') + '</td>' +
-        '<td>' + (b.subscribed ? '<span class="tag ok">有项目订阅</span>' : '<span class="tag">未订阅</span>') + '</td>' +
-        '<td>' + esc(b.items || 0) + '</td>' +
-        '<td class="mono">' + esc(secText || '—') + '</td>' +
-        '<td class="nowrap"><button type="button" class="act" data-dv-open-bundle="' + esc(b.name) + '">浏览 / 编辑</button></td></tr>';
+        '<td class="nowrap">' + dvSubIcon(b.subscribed, '有项目订阅', '未订阅') + '</td>' +
+        '<td class="nowrap">' + badge + '</td>' +
+        '<td class="nowrap">' + dvSecretCountCell(b.name, 'projects') + '</td>' +
+        '<td class="nowrap"><button type="button" class="act" data-dv-open-bundle="' + esc(b.name) + '" data-dv-open-tab="projects">浏览 / 编辑</button></td></tr>';
     }
     pbHTML += '</tbody></table>';
   }
@@ -2270,7 +2343,7 @@ function renderDvProjectsTab() {
     });
   });
   body.querySelectorAll('[data-dv-open-bundle]').forEach((btn) => {
-    btn.addEventListener('click', () => dvOpenBundle(btn.dataset.dvOpenBundle, 'projects', 'edit'));
+    btn.addEventListener('click', () => dvOpenBundle(btn.dataset.dvOpenBundle, btn.dataset.dvOpenTab || 'projects', btn.dataset.dvOpenView || 'edit'));
   });
 }
 
@@ -2326,6 +2399,7 @@ function renderDvBundlePage() {
   const isMirror = !!a.mirror;
   const backLabel = bv.returnTab === 'projects' ? '← 返回项目' : '← 返回资产与订阅';
   const fileCount = (a.files || []).length + (a.manifest ? 1 : 0);
+  const bSecs = dvBundleSecrets(name);
   const bItems = (dvDetail.items || []).filter((it) => it.bundle === name);
   const bStats = dvItemStats(bItems);
 
@@ -2339,12 +2413,15 @@ function renderDvBundlePage() {
     '</div>' +
     '<div class="dv-filters">' +
     '<button type="button" class="act' + (bv.viewTab === 'edit' ? ' on' : '') + '" data-bv-tab="edit">文件编辑（' + esc(fileCount) + '）</button>' +
+    '<button type="button" class="act' + (bv.viewTab === 'secrets' ? ' on' : '') + '" data-bv-tab="secrets">引用密钥（' + esc(bSecs.length) + '）</button>' +
     '<button type="button" class="act' + (bv.viewTab === 'landing' ? ' on' : '') + '" data-bv-tab="landing">本机落盘（' + esc(bStats.landed) + '/' + esc(bStats.total) + '）</button>' +
     '</div></div>';
 
   let contentHTML = '';
   if (bv.viewTab === 'landing') {
     contentHTML = renderDvBundleLandingHTML(bItems);
+  } else if (bv.viewTab === 'secrets') {
+    contentHTML = renderDvBundleSecretsHTML(name, bSecs);
   } else {
     const fileButtons = (a.files || []).map((f) =>
       '<button type="button" class="dv-file-btn' + (bv.selectedPath === f.path ? ' on' : '') +
@@ -2428,7 +2505,47 @@ function renderDvBundlePage() {
       const saveB = $('dvBundleSave');
       if (saveB) saveB.addEventListener('click', () => dvSaveBundleFile());
     }
+  } else if (bv.viewTab === 'secrets') {
+    host.querySelectorAll('[data-dv-sec-act]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const act = btn.dataset.dvSecAct;
+        const sname = btn.dataset.sec;
+        const notes = btn.dataset.notes || '';
+        if (act === 'create') dvOpenSecretForm(sname);
+        if (act === 'reveal') dvRevealSecret(sname);
+        if (act === 'edit') dvEditSecret(sname, notes);
+      });
+    });
   }
+}
+
+function renderDvBundleSecretsHTML(bundleName, bSecs) {
+  let html = '<div class="card"><div class="dv-sec-head"><h3>' + esc(bundleName) + ' 引用的密钥（' + esc(bSecs.length) + '）</h3></div>' +
+    '<p class="sub" style="margin:0 0 12px">引用关系由文件正文中的密钥占位符自动扫描生成。增删引用请编辑文件正文；下方可直接创建、查看（填理由记入审计）或更新这些密钥的值。</p>';
+  if (!bSecs.length) {
+    html += empty('该 bundle 当前没有引用任何密钥。');
+  } else {
+    html += '<table><thead><tr><th>名称</th><th>状态</th><th>引用文件</th><th>说明</th><th></th></tr></thead><tbody>';
+    for (const s of bSecs) {
+      let badge = '';
+      if (s.missing) badge = '<span class="tag bad">缺失</span>';
+      else if (s.needs_rotation) badge = '<span class="tag bad">待轮换</span>';
+      else if (s.delivered) badge = '<span class="tag ok">已下发</span>';
+      else badge = '<span class="tag warn">未下发</span>';
+      const filesText = (s.bundle_items || []).join('、');
+      const ops = s.missing
+        ? '<button type="button" class="pri" data-dv-sec-act="create" data-sec="' + esc(s.name) + '">创建</button>'
+        : '<button type="button" class="act" data-dv-sec-act="reveal" data-sec="' + esc(s.name) + '">查看</button> ' +
+          '<button type="button" class="act" data-dv-sec-act="edit" data-sec="' + esc(s.name) + '" data-notes="' + esc(s.notes || '') + '">改值</button>';
+      html += '<tr><td class="mono">' + esc(s.name) + '</td><td class="nowrap">' + badge + '</td>' +
+        '<td class="mono">' + esc(filesText || '—') + '</td>' +
+        '<td>' + esc(s.notes || '—') + '</td>' +
+        '<td class="nowrap">' + ops + '</td></tr>';
+    }
+    html += '</tbody></table>';
+  }
+  html += '</div><div id="dvPlainCard"></div>';
+  return html;
 }
 
 function renderDvBundleLandingHTML(bItems) {

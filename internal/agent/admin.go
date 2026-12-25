@@ -149,6 +149,10 @@ dialog::backdrop { background:rgba(0,0,0,.4); }
 .dv-diag-summary { cursor:pointer; font-size:13px; font-weight:500; color:var(--txt); display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
 .dv-linkbtn { background:transparent; border:0; padding:0; color:var(--txt); text-decoration:underline; text-underline-offset:2px; font:inherit; cursor:pointer; }
 .dv-linkbtn:hover { opacity:.75; }
+.dv-sub-ico { display:inline-flex; align-items:center; justify-content:center; vertical-align:middle; width:20px; height:20px; }
+.dv-sub-ico.on { color:var(--ok); }
+.dv-sub-ico.off { color:var(--mut); opacity:.5; }
+.dv-bundle-cell { white-space:nowrap; }
 </style>
 </head>
 <body>
