@@ -1758,8 +1758,11 @@ let dvSubTab = 'assets';
 let dvDevices = [];
 let dvDetail = null;
 let dvLocalID = '';
+let dvLocalStatus = null;
 let dvItemFilter = 'all';
-let dvBundleEditor = null;
+let dvItemSearch = '';
+let dvDiagOpen = false;
+let dvBundleView = null;
 let dvLoadSeq = 0;
 let dvFollowUpTimer = null;
 
@@ -1778,11 +1781,12 @@ async function loadDeviceView(keepSelection) {
   try {
     const [devResp, statusResp] = await Promise.all([
       api('devices'),
-      fetch('/api/status', { cache: 'no-store', headers: { 'Accept': 'application/json' } }).then((r) => r.ok ? r.json() : {}).catch(() => ({}))
+      fetch('/api/status', { cache: 'no-store', headers: { 'Accept': 'application/json' } }).then((r) => r.ok ? r.json() : null).catch(() => null)
     ]);
     if (seq !== dvLoadSeq) return;
     dvDevices = devResp.devices || [];
-    dvLocalID = statusResp.device_id || '';
+    dvLocalStatus = statusResp || null;
+    dvLocalID = (statusResp && statusResp.device_id) || '';
     const active = dvDevices.filter((x) => !x.revoked);
     const online = active.filter((x) => x.online).length;
     const drifted = active.filter((x) => (x.drift || 0) > 0 || (x.too_old || 0) > 0).length;
@@ -1801,8 +1805,9 @@ async function loadDeviceView(keepSelection) {
       } else {
         dvSelectedID = '';
       }
+      dvBundleView = null;
     }
-    renderDvSidebar();
+    renderDvDeviceBar();
     if (!dvSelectedID) {
       dvDetail = null;
       $('dvWorkbench').innerHTML = '<div class="card">' + empty('还没有登记任何设备。') + '</div>';
@@ -1811,58 +1816,116 @@ async function loadDeviceView(keepSelection) {
     await loadDvDetail(dvSelectedID, false);
   } catch (e) {
     if (seq !== dvLoadSeq) return;
-    $('dvDeviceList').innerHTML = '<div class="dv-side-title">设备列表</div>' + err('读取设备失败：' + e.message);
+    $('dvDeviceBar').innerHTML = err('读取设备失败：' + e.message);
     $('dvWorkbench').innerHTML = '';
   }
 }
 
-function renderDvSidebar() {
-  const el = $('dvDeviceList');
+function dvRunWithDirtyGuard(action, onCancel) {
+  if (dvBundleView && dvBundleView.dirty) {
+    confirmDo('有未保存修改', '切换或返回会丢弃当前文件的未保存改动，确定继续吗？', async () => {
+      dvBundleView.dirty = false;
+      action();
+    }, { danger: true, okText: '放弃并继续' });
+    if (onCancel) {
+      const dlg = $('confirmDlg');
+      dlg.addEventListener('close', () => {
+        if (dvBundleView && dvBundleView.dirty) onCancel();
+      }, { once: true });
+    }
+    return;
+  }
+  action();
+}
+
+function renderDvDeviceBar() {
+  const el = $('dvDeviceBar');
   if (!dvDevices.length) {
-    el.innerHTML = '<div class="dv-side-title">设备列表</div>' + empty('暂无设备');
+    el.innerHTML = empty('暂无设备');
     return;
   }
   const active = dvDevices.filter((x) => !x.revoked);
   const revoked = dvDevices.filter((x) => x.revoked);
   const reqVer = dvDetail && dvDetail.required_version ? dvDetail.required_version : '';
 
-  const buildItem = (x) => {
-    const on = x.id === dvSelectedID;
-    const isLocal = dvLocalID && x.id === dvLocalID;
-    const dotCls = x.revoked ? 'bad' : (x.online ? 'ok' : '');
-    const kindText = x.kind === 'mine' ? '我的' : '只接收';
-    let badge = '';
-    if (x.revoked) badge = '<span class="tag bad">已吊销</span>';
-    else if (reqVer && x.reported_version && x.reported_version !== reqVer) badge = '<span class="tag bad">需更新</span>';
-    else if (x.drift > 0) badge = '<span class="tag warn">差异 ' + esc(x.drift) + '</span>';
-    else if (x.too_old > 0) badge = '<span class="tag bad">待升级 ' + esc(x.too_old) + '</span>';
-
-    return '<button type="button" class="dv-item' + (on ? ' on' : '') + (x.revoked ? ' revoked' : '') +
-      '" data-dv-pick="' + esc(x.id) + '">' +
-      '<div class="dv-item-top"><span class="dv-dot ' + dotCls + '"></span>' +
-      '<span class="dv-item-name">' + esc(x.name || x.id) + '</span>' +
-      (isLocal ? '<span class="tag">本机</span>' : '') + '</div>' +
-      '<div class="dv-item-meta"><span>' + esc(x.os || '?') + '/' + esc(x.arch || '?') + '</span>' +
-      '<span>' + esc(kindText) + '</span>' + badge + '</div></button>';
+  const optText = (x) => {
+    const parts = [x.name || x.id];
+    const tags = [];
+    if (dvLocalID && x.id === dvLocalID) tags.push('本机');
+    if (x.revoked) tags.push('已吊销');
+    else tags.push(x.online ? '在线' : '离线');
+    if (!x.revoked && reqVer && x.reported_version && x.reported_version !== reqVer) tags.push('需更新');
+    else if (!x.revoked && (x.drift || 0) > 0) tags.push('差异 ' + x.drift);
+    else if (!x.revoked && (x.too_old || 0) > 0) tags.push('待升级 ' + x.too_old);
+    return parts[0] + '（' + tags.join(' · ') + '）';
   };
 
-  let html = '<div class="dv-side-title">活跃设备（' + esc(active.length) + '）</div>';
-  html += active.length ? active.map(buildItem).join('') : empty('没有活跃设备');
-  if (revoked.length) {
-    html += '<div class="dv-divider">已吊销（' + esc(revoked.length) + '）</div>';
-    html += revoked.map(buildItem).join('');
+  let opts = '';
+  if (active.length) {
+    opts += '<optgroup label="活跃设备（' + esc(active.length) + '）">' +
+      active.map((x) => '<option value="' + esc(x.id) + '"' + (x.id === dvSelectedID ? ' selected' : '') + '>' + esc(optText(x)) + '</option>').join('') +
+      '</optgroup>';
   }
-  el.innerHTML = html;
-  el.querySelectorAll('[data-dv-pick]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const id = btn.dataset.dvPick;
-      if (id === dvSelectedID && dvDetail) return;
+  if (revoked.length) {
+    opts += '<optgroup label="已吊销（' + esc(revoked.length) + '）">' +
+      revoked.map((x) => '<option value="' + esc(x.id) + '"' + (x.id === dvSelectedID ? ' selected' : '') + '>' + esc(optText(x)) + '</option>').join('') +
+      '</optgroup>';
+  }
+
+  const cur = dvDevices.find((x) => x.id === dvSelectedID) || null;
+  let tagsHTML = '';
+  let opsHTML = '';
+  if (cur) {
+    const isLocal = dvLocalID && cur.id === dvLocalID;
+    const stateTag = cur.revoked ? '<span class="tag bad">已吊销</span>'
+      : (cur.online ? '<span class="tag ok">在线</span>' : '<span class="tag warn">离线</span>');
+    const kindText = cur.kind === 'mine' ? '我的设备' : '只接收';
+    const aligned = cur.reported_version && reqVer ? cur.reported_version === reqVer : null;
+    tagsHTML = stateTag +
+      (isLocal ? ' <span class="tag">当前本机</span>' : '') +
+      ' <span class="tag">' + esc(kindText) + '</span>' +
+      (cur.revoked || aligned === null ? '' : (aligned ? ' <span class="tag ok">' + esc(cur.reported_version) + '</span>' : ' <span class="tag bad">需更新 ' + esc(reqVer) + '</span>')) +
+      (!cur.revoked && (cur.drift || 0) > 0 ? ' <span class="tag warn">差异 ' + esc(cur.drift) + '</span>' : '');
+
+    opsHTML = '<button type="button" class="act" data-dv-op="rename">重命名</button>';
+    if (!cur.revoked) {
+      const nextKindLabel = cur.kind === 'mine' ? '改为只接收' : '改为我的设备';
+      opsHTML += ' <button type="button" class="act" data-dv-op="kind">' + nextKindLabel + '</button>';
+      if (!isLocal) {
+        opsHTML += ' <button type="button" class="danger" data-dv-op="revoke">吊销</button>';
+      }
+    }
+  }
+
+  el.innerHTML = '<div class="dv-picker">' +
+    '<select id="dvDeviceSelect" aria-label="切换设备">' + opts + '</select>' +
+    '<div class="dv-picker-tags">' + tagsHTML + '</div>' +
+    '</div>' +
+    '<div class="toolbar" style="margin:0">' + opsHTML + '</div>';
+
+  const sel = $('dvDeviceSelect');
+  sel.addEventListener('change', () => {
+    const id = sel.value;
+    if (!id || id === dvSelectedID) return;
+    dvRunWithDirtyGuard(() => {
       dvSelectedID = id;
-      dvBundleEditor = null;
-      renderDvSidebar();
+      dvBundleView = null;
+      renderDvDeviceBar();
       loadDvDetail(id, false);
+    }, () => {
+      sel.value = dvSelectedID;
     });
   });
+
+  if (cur) {
+    el.querySelectorAll('[data-dv-op]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (btn.dataset.dvOp === 'rename') dvRenameDevice(cur);
+        if (btn.dataset.dvOp === 'kind') dvSetDeviceKind(cur);
+        if (btn.dataset.dvOp === 'revoke') dvRevokeDevice(cur);
+      });
+    });
+  }
 }
 
 async function loadDvDetail(deviceID, quiet) {
@@ -1874,7 +1937,7 @@ async function loadDvDetail(deviceID, quiet) {
     dvDetail = detail;
     const idx = dvDevices.findIndex((x) => x.id === detail.device.id);
     if (idx >= 0) dvDevices[idx] = detail.device;
-    renderDvSidebar();
+    renderDvDeviceBar();
     renderDvMain();
   } catch (e) {
     if (dvSelectedID !== deviceID) return;
@@ -1949,27 +2012,39 @@ function dvLooksOutsideHome(path, homeDir) {
   return !(p === h || p.startsWith(h + '/'));
 }
 
+function dvItemStats(list) {
+  const total = list.length;
+  let landed = 0;
+  let issues = 0;
+  for (const it of list) {
+    if (it.status === 'landed') landed++;
+    else issues++;
+  }
+  return { total: total, landed: landed, issues: issues };
+}
+
+function dvStatsBadge(st, emptyText) {
+  if (!st.total) return '<span class="tag">' + esc(emptyText || '—') + '</span>';
+  if (st.issues > 0) return '<span class="tag warn">异常 ' + esc(st.issues) + '/' + esc(st.total) + '</span>';
+  return '<span class="tag ok">已落地 ' + esc(st.landed) + '/' + esc(st.total) + '</span>';
+}
+
+function dvLogicalItemKey(it) {
+  const kind = it.kind || 'file';
+  const name = it.name || '';
+  if (name) return kind + ':' + name;
+  const p = it.path || it.id || 'other';
+  const parts = p.split('/');
+  if (parts.length >= 2) return kind + ':' + parts[0] + '/' + parts[1];
+  return kind + ':' + p;
+}
+
 function renderDvMain() {
   const d = dvDetail;
   if (!d) return;
   const dev = d.device;
-  const isLocal = dvLocalID && dev.id === dvLocalID;
   const reqVer = d.required_version || '';
   const aligned = dev.reported_version && reqVer ? dev.reported_version === reqVer : null;
-  const kindText = dev.kind === 'mine' ? '我的设备' : '只接收设备';
-  const stateTag = dev.revoked ? '<span class="tag bad">已吊销</span>'
-    : (dev.online ? '<span class="tag ok">在线</span>' : '<span class="tag warn">离线</span>');
-  const alignTag = aligned === null ? '—' : (aligned ? '<span class="ok">已对齐</span>' : '<span class="bad">需更新（要求 ' + esc(reqVer) + '）</span>');
-  const driftVal = dev.drift > 0 ? '<span class="warn">' + esc(dev.drift) + ' 条</span>' : '<span class="ok">0</span>';
-
-  let headerOps = '<button type="button" class="act" data-dv-op="rename">重命名</button>';
-  if (!dev.revoked) {
-    const nextKindLabel = dev.kind === 'mine' ? '改为只接收' : '改为我的设备';
-    headerOps += ' <button type="button" class="act" data-dv-op="kind">' + nextKindLabel + '</button>';
-    if (!isLocal) {
-      headerOps += ' <button type="button" class="danger" data-dv-op="revoke">吊销</button>';
-    }
-  }
 
   let notices = '';
   if (!dev.revoked && !dev.online) {
@@ -1982,42 +2057,36 @@ function renderDvMain() {
     notices += '<div class="banner bad">该设备证书来自已重建前的旧 CA，需要在该设备上重新登记。</div>';
   }
 
-  const issueCount = (d.items || []).filter((x) => x.status !== 'landed').length;
-  const usedSecCount = (d.secrets || []).filter((x) => x.used_by_device || x.missing).length;
-
-  let html = '<div class="card">' +
-    '<div class="dv-card-head"><div>' +
-    '<h3 class="dv-title">' + esc(dev.name || '（未命名）') + ' ' + stateTag +
-    (isLocal ? ' <span class="tag">当前本机</span>' : '') + '</h3>' +
-    '<div class="mono" style="color:var(--mut);margin-top:2px">' + esc(dev.id) + '</div></div>' +
-    '<div class="toolbar" style="margin:0">' + headerOps + '</div></div>' +
-    '<div class="dv-meta-grid">' +
-    '<div class="dv-kv"><span class="k">设备类型</span><span class="v">' + esc(kindText) + '</span></div>' +
-    '<div class="dv-kv"><span class="k">平台</span><span class="v">' + esc((dev.os || '?') + ' / ' + (dev.arch || '?')) + '</span></div>' +
-    '<div class="dv-kv"><span class="k">代理版本 / 对齐</span><span class="v">' + esc(dev.reported_version || '—') + ' · ' + alignTag + '</span></div>' +
-    '<div class="dv-kv"><span class="k">落点差异</span><span class="v">' + driftVal + (dev.too_old > 0 ? ' <span class="tag bad">' + esc(dev.too_old) + ' 待升级</span>' : '') + '</span></div>' +
-    '<div class="dv-kv"><span class="k">最近在线</span><span class="v">' + esc(when(dev.last_seen)) + '</span></div>' +
-    '<div class="dv-kv"><span class="k">用户主目录</span><span class="v">' + esc(dev.home_dir || '尚未上报') + '</span></div>' +
-    '</div></div>';
-
-  html += notices;
-  html += '<div class="dv-subnav" role="tablist">' +
-    '<button type="button" data-dv-tab="assets" class="' + (dvSubTab === 'assets' ? 'on' : '') + '">资产与订阅' + (issueCount ? '（' + esc(issueCount) + '）' : '') + '</button>' +
-    '<button type="button" data-dv-tab="secrets" class="' + (dvSubTab === 'secrets' ? 'on' : '') + '">密钥（' + esc(usedSecCount) + '）</button>' +
-    '<button type="button" data-dv-tab="status" class="' + (dvSubTab === 'status' ? 'on' : '') + '">状态与日志</button>' +
-    '</div>';
-  html += '<div id="dvTabBody"></div>';
-
   const box = $('dvWorkbench');
-  box.innerHTML = html;
+  if (dvBundleView) {
+    box.innerHTML = notices + '<div id="dvBundlePageHost"></div>';
+    renderDvBundlePage();
+    return;
+  }
 
-  box.querySelectorAll('[data-dv-op]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      if (btn.dataset.dvOp === 'rename') dvRenameDevice(dev);
-      if (btn.dataset.dvOp === 'kind') dvSetDeviceKind(dev);
-      if (btn.dataset.dvOp === 'revoke') dvRevokeDevice(dev);
-    });
-  });
+  const items = d.items || [];
+  const issueCount = items.filter((x) => x.status !== 'landed').length;
+  const projects = d.projects || [];
+  const projAlertCount = projects.filter((p) => {
+    const ls = p.local_state || null;
+    return (ls && ls.error) || !(ls && ls.authorized);
+  }).length;
+  const usedSecrets = (d.secrets || []).filter((x) => x.used_by_device || x.missing);
+  const secAlertCount = usedSecrets.filter((x) => x.missing || x.needs_rotation).length;
+  const statusAlertCount = (d.render_alerts || []).length + ((dev.drift || 0) > 0 ? 1 : 0) + (aligned === false ? 1 : 0);
+
+  const subnav = '<div class="dv-subnav" role="tablist">' +
+    '<button type="button" role="tab" data-dv-tab="assets" class="' + (dvSubTab === 'assets' ? 'on' : '') + '">资产与订阅' +
+      (issueCount ? ' <span class="tag warn">' + esc(issueCount) + '</span>' : '') + '</button>' +
+    '<button type="button" role="tab" data-dv-tab="projects" class="' + (dvSubTab === 'projects' ? 'on' : '') + '">项目（' + esc(projects.length) + '）' +
+      (projAlertCount ? ' <span class="tag warn">' + esc(projAlertCount) + '</span>' : '') + '</button>' +
+    '<button type="button" role="tab" data-dv-tab="secrets" class="' + (dvSubTab === 'secrets' ? 'on' : '') + '">密钥（' + esc(usedSecrets.length) + '）' +
+      (secAlertCount ? ' <span class="tag bad">' + esc(secAlertCount) + '</span>' : '') + '</button>' +
+    '<button type="button" role="tab" data-dv-tab="status" class="' + (dvSubTab === 'status' ? 'on' : '') + '">状态' +
+      (statusAlertCount ? ' <span class="tag bad">' + esc(statusAlertCount) + '</span>' : '') + '</button>' +
+    '</div>';
+
+  box.innerHTML = notices + subnav + '<div id="dvTabBody"></div>';
   box.querySelectorAll('[data-dv-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
       dvSubTab = btn.dataset.dvTab;
@@ -2026,6 +2095,7 @@ function renderDvMain() {
   });
 
   if (dvSubTab === 'assets') renderDvAssetsTab();
+  if (dvSubTab === 'projects') renderDvProjectsTab();
   if (dvSubTab === 'secrets') renderDvSecretsTab();
   if (dvSubTab === 'status') renderDvStatusTab();
 }
@@ -2035,8 +2105,36 @@ function renderDvAssetsTab() {
   const dev = d.device;
   const body = $('dvTabBody');
   const userBundles = d.user_bundles || [];
-  const projList = d.projects || [];
   const items = d.items || [];
+  const issues = items.filter((it) => it.status !== 'landed');
+
+  let summaryHTML = '';
+  if (issues.length > 0) {
+    summaryHTML = '<div class="card"><div class="dv-sec-head"><h3 class="bad">同步异常（' + esc(issues.length) + '）</h3>' +
+      '<button type="button" class="act" id="dvGotoDiagIssues">去状态页筛选异常 →</button></div>' +
+      '<table><thead><tr><th>Bundle / 条目</th><th>类型</th><th>状态</th><th>原因</th><th></th></tr></thead><tbody>' +
+      issues.slice(0, 20).map((it) =>
+        '<tr><td><div class="mono">' + esc(it.bundle || '—') + '</div>' +
+        '<div class="mono" style="color:var(--mut)">' + esc(it.path || it.id) + '</div></td>' +
+        '<td class="nowrap">' + esc(it.kind || '—') + '</td>' +
+        '<td class="nowrap">' + dvStatusTag(it.status) + '</td>' +
+        '<td>' + esc(it.reason || '—') + '</td>' +
+        '<td class="nowrap">' + (it.bundle ? '<button type="button" class="act" data-dv-open-bundle="' + esc(it.bundle) + '" data-dv-open-view="landing">查看</button>' : '') + '</td></tr>'
+      ).join('') +
+      '</tbody></table>' +
+      (issues.length > 20 ? '<p class="dv-note">仅展示前 20 条，共 ' + esc(issues.length) + ' 条异常。</p>' : '') +
+      '</div>';
+  } else if (items.length > 0) {
+    const bundleSet = {};
+    for (const it of items) {
+      if (it.bundle) bundleSet[it.bundle] = true;
+    }
+    const bCount = Object.keys(bundleSet).length;
+    summaryHTML = '<div class="dv-stat-bar">' +
+      '<span><span class="tag ok">全部已落地</span> · 共 <strong>' + esc(items.length) + '</strong> 个文件（' + esc(bCount) + ' 个 bundle）</span>' +
+      '<button type="button" class="act" id="dvGotoDiagAll">查看全部落盘明细 →</button>' +
+      '</div>';
+  }
 
   let userHTML = '<div class="card"><div class="dv-sec-head"><h3>全局资产（用户平面订阅）</h3>' +
     '<div class="toolbar" style="margin:0">' +
@@ -2046,31 +2144,70 @@ function renderDvAssetsTab() {
   if (!userBundles.length) {
     userHTML += empty('还没有用户平面 bundle。');
   } else {
-    userHTML += '<table><thead><tr><th>Bundle</th><th>订阅</th><th>条目</th><th>引用密钥</th><th></th></tr></thead><tbody>';
+    userHTML += '<table><thead><tr><th>Bundle</th><th>订阅</th><th>落盘状态</th><th>条目</th><th>引用密钥</th><th></th></tr></thead><tbody>';
     for (const b of userBundles) {
+      const bItems = items.filter((it) => it.bundle === b.name && it.plane === 'user');
+      const st = dvItemStats(bItems);
       const secText = (b.secret_names || []).join('、');
+      const badge = b.subscribed ? dvStatsBadge(st, '无输出文件') : '<span class="tag">—</span>';
       userHTML += '<tr><td class="mono">' + esc(b.name) +
         (b.mirror ? ' <span class="tag">第三方 · 只读</span>' : '') + '</td>' +
         '<td>' + (b.subscribed ? '<span class="tag ok">已订阅</span>' : '<span class="tag">未订阅</span>') + '</td>' +
+        '<td class="nowrap">' + badge + '</td>' +
         '<td>' + esc(b.items || 0) + '</td>' +
         '<td class="mono">' + esc(secText || '—') + '</td>' +
-        '<td class="nowrap"><button type="button" class="act" data-dv-open-bundle="' + esc(b.name) + '">浏览/编辑</button></td></tr>';
+        '<td class="nowrap"><button type="button" class="act" data-dv-open-bundle="' + esc(b.name) + '">浏览 / 编辑</button></td></tr>';
     }
     userHTML += '</tbody></table>';
   }
   userHTML += '</div>';
 
-  const bundleCardHTML = '<div id="dvBundleCard"></div>';
+  body.innerHTML = summaryHTML + userHTML;
 
-  let projHTML = '<div class="card"><div class="dv-sec-head"><h3>设备项目与目录授权（项目平面）</h3>' +
+  const gotoIssues = $('dvGotoDiagIssues');
+  if (gotoIssues) gotoIssues.addEventListener('click', () => {
+    dvItemFilter = 'issues';
+    dvDiagOpen = true;
+    dvSubTab = 'status';
+    renderDvMain();
+  });
+  const gotoAll = $('dvGotoDiagAll');
+  if (gotoAll) gotoAll.addEventListener('click', () => {
+    dvItemFilter = 'all';
+    dvDiagOpen = true;
+    dvSubTab = 'status';
+    renderDvMain();
+  });
+  const editUserBtn = $('dvEditUserSubsBtn');
+  if (editUserBtn) editUserBtn.addEventListener('click', () => dvEditUserSubs(dev, userBundles));
+  $('dvNewBundleBtn').addEventListener('click', () => dvNewBundle());
+  body.querySelectorAll('[data-dv-open-bundle]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      dvOpenBundle(btn.dataset.dvOpenBundle, 'assets', btn.dataset.dvOpenView || 'edit');
+    });
+  });
+}
+
+function renderDvProjectsTab() {
+  const d = dvDetail;
+  const dev = d.device;
+  const body = $('dvTabBody');
+  const projList = d.projects || [];
+  const projBundles = d.project_bundles || [];
+  const items = d.items || [];
+
+  let projHTML = '<div class="card"><div class="dv-sec-head"><h3>设备项目与目录授权</h3>' +
     (dev.revoked ? '' : '<button type="button" class="pri" id="dvAddProjBtn">在该设备上新增项目</button>') +
-    '</div>';
+    '</div>' +
+    '<p class="sub" style="margin:0 0 12px">用于把专属资产投放到指定代码仓库，避免污染全局。授权目录是本机白名单开关，未经授权代理不会写入。</p>';
+
   if (!projList.length) {
     projHTML += empty('这台设备还没有登记项目。');
   } else {
     for (const [i, p] of projList.entries()) {
       const st = dvGrantStatus(p, dev.online);
-      const bundlesText = (p.bundles || []).join('、') || '未订阅';
+      const pItems = items.filter((it) => it.plane === 'project' && (it.project_ids || []).includes(p.id));
+      const pStats = dvItemStats(pItems);
       const ls = p.local_state || null;
       const g = p.cloud_grant || null;
       const authLabel = (ls && ls.authorized) || (g && g.mode === 'authorized') ? '调整授权范围' : '授权目录';
@@ -2083,58 +2220,45 @@ function renderDvAssetsTab() {
         }
       }
       ops += '<button type="button" class="danger" data-dv-proj-act="del" data-idx="' + i + '">删除项目</button>';
+      const bundleLinks = (p.bundles || []).length
+        ? p.bundles.map((bn) => '<button type="button" class="dv-linkbtn mono" data-dv-open-bundle="' + esc(bn) + '">' + esc(bn) + '</button>').join('、')
+        : '未订阅';
       projHTML += '<div class="dv-proj">' +
         '<div class="dv-proj-head"><span class="dv-proj-name">' + esc(p.name || p.id) + '</span>' +
-        '<span class="tag ' + st.cls + '">' + esc(st.label) + '</span></div>' +
+        '<div class="dv-picker-tags"><span class="tag ' + st.cls + '">' + esc(st.label) + '</span>' +
+        (pStats.total ? ' ' + dvStatsBadge(pStats) : '') + '</div></div>' +
         '<div class="mono" style="font-size:12px;color:var(--mut);word-break:break-all">' + esc(p.path) + '</div>' +
-        '<div class="dv-note">云端订阅：<span class="mono">' + esc(bundlesText) + '</span></div>' +
+        '<div class="dv-note">云端订阅：' + bundleLinks + '</div>' +
         (st.note ? '<div class="dv-note ' + st.noteCls + '">' + esc(st.note) + '</div>' : '') +
         '<div class="toolbar">' + ops + '</div></div>';
     }
   }
   projHTML += '</div>';
 
-  const filtered = items.filter((it) => {
-    if (dvItemFilter === 'issues') return it.status !== 'landed';
-    if (dvItemFilter === 'user') return it.plane === 'user';
-    if (dvItemFilter === 'project') return it.plane === 'project';
-    return true;
-  });
-
-  let itemsHTML = '<div class="card"><div class="dv-sec-head"><h3>该设备落盘明细（' + esc(filtered.length) + '/' + esc(items.length) + '）</h3>' +
-    '<div class="dv-filters">' +
-    '<button type="button" class="act' + (dvItemFilter === 'all' ? ' on' : '') + '" data-dv-flt="all">全部</button>' +
-    '<button type="button" class="act' + (dvItemFilter === 'issues' ? ' on' : '') + '" data-dv-flt="issues">异常与待处理</button>' +
-    '<button type="button" class="act' + (dvItemFilter === 'user' ? ' on' : '') + '" data-dv-flt="user">用户平面</button>' +
-    '<button type="button" class="act' + (dvItemFilter === 'project' ? ' on' : '') + '" data-dv-flt="project">项目平面</button>' +
-    '</div></div>';
-  if (!filtered.length) {
-    itemsHTML += empty(items.length ? '当前筛选下没有条目。' : '当前没有渲染到该设备的资产条目。');
+  let pbHTML = '<div class="card"><div class="dv-sec-head"><h3>项目平面 Bundle（' + esc(projBundles.length) + '）</h3>' +
+    '<button type="button" class="act" id="dvNewProjBundleBtn">新建 bundle</button></div>';
+  if (!projBundles.length) {
+    pbHTML += empty('还没有项目平面 bundle。');
   } else {
-    itemsHTML += '<table><thead><tr><th>条目</th><th>类型</th><th>落点</th><th>状态</th><th>说明</th></tr></thead><tbody>';
-    for (const it of filtered) {
-      const paths = (it.paths || []).map((p) => '<span class="pathline">' + esc(p) + '</span>').join('');
-      itemsHTML += '<tr><td><div class="mono">' + esc(it.bundle || '—') + '</div>' +
-        '<div class="mono" style="color:var(--mut)">' + esc(it.path || it.id) + '</div></td>' +
-        '<td class="nowrap">' + esc(it.kind || '—') + (it.secret ? ' <span class="tag warn">含密钥</span>' : '') + '</td>' +
-        '<td class="mono paths">' + (paths || '—') + '</td>' +
-        '<td class="nowrap">' + dvStatusTag(it.status) + '</td>' +
-        '<td>' + esc(it.reason || (it.applied_at ? when(it.applied_at) : '—')) + '</td></tr>';
+    pbHTML += '<table><thead><tr><th>Bundle</th><th>订阅</th><th>条目</th><th>引用密钥</th><th></th></tr></thead><tbody>';
+    for (const b of projBundles) {
+      const secText = (b.secret_names || []).join('、');
+      pbHTML += '<tr><td class="mono">' + esc(b.name) +
+        (b.mirror ? ' <span class="tag">第三方 · 只读</span>' : '') + '</td>' +
+        '<td>' + (b.subscribed ? '<span class="tag ok">有项目订阅</span>' : '<span class="tag">未订阅</span>') + '</td>' +
+        '<td>' + esc(b.items || 0) + '</td>' +
+        '<td class="mono">' + esc(secText || '—') + '</td>' +
+        '<td class="nowrap"><button type="button" class="act" data-dv-open-bundle="' + esc(b.name) + '">浏览 / 编辑</button></td></tr>';
     }
-    itemsHTML += '</tbody></table>';
+    pbHTML += '</tbody></table>';
   }
-  itemsHTML += '</div>';
+  pbHTML += '</div>';
 
-  body.innerHTML = userHTML + bundleCardHTML + projHTML + itemsHTML;
+  body.innerHTML = projHTML + pbHTML;
 
-  const editUserBtn = $('dvEditUserSubsBtn');
-  if (editUserBtn) editUserBtn.addEventListener('click', () => dvEditUserSubs(dev, userBundles));
-  $('dvNewBundleBtn').addEventListener('click', () => dvNewBundle());
-  body.querySelectorAll('[data-dv-open-bundle]').forEach((btn) => {
-    btn.addEventListener('click', () => dvOpenBundle(btn.dataset.dvOpenBundle));
-  });
   const addProjBtn = $('dvAddProjBtn');
   if (addProjBtn) addProjBtn.addEventListener('click', () => dvAddProject(dev));
+  $('dvNewProjBundleBtn').addEventListener('click', () => dvNewBundle());
   body.querySelectorAll('[data-dv-proj-act]').forEach((btn) => {
     const p = projList[Number(btn.dataset.idx)];
     btn.addEventListener('click', () => {
@@ -2145,80 +2269,198 @@ function renderDvAssetsTab() {
       if (act === 'del') dvDeleteProject(p, dev);
     });
   });
-  body.querySelectorAll('[data-dv-flt]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      dvItemFilter = btn.dataset.dvFlt;
-      renderDvAssetsTab();
+  body.querySelectorAll('[data-dv-open-bundle]').forEach((btn) => {
+    btn.addEventListener('click', () => dvOpenBundle(btn.dataset.dvOpenBundle, 'projects', 'edit'));
+  });
+}
+
+async function dvOpenBundle(name, returnTab, viewTab) {
+  const backTab = returnTab || (dvBundleView && dvBundleView.returnTab) || dvSubTab || 'assets';
+  const vTab = viewTab || (dvBundleView && dvBundleView.bundle === name ? dvBundleView.viewTab : 'edit');
+  try {
+    const a = await api('read_asset', { bundle: name });
+    const prevPath = dvBundleView && dvBundleView.bundle === name ? dvBundleView.selectedPath : '';
+    let selectedPath = prevPath;
+    const hasPrev = prevPath === 'manifest.yaml' ? !!a.manifest : (a.files || []).some((f) => f.path === prevPath);
+    if (!hasPrev) {
+      if ((a.files || []).length) selectedPath = a.files[0].path;
+      else if (a.manifest) selectedPath = 'manifest.yaml';
+      else selectedPath = '';
+    }
+    dvBundleView = {
+      bundle: name,
+      asset: a,
+      selectedPath: selectedPath,
+      returnTab: backTab,
+      viewTab: vTab,
+      dirty: false,
+      originalText: ''
+    };
+    renderDvMain();
+    window.scrollTo(0, 0);
+  } catch (e) {
+    dvBundleView = null;
+    const box = $('dvWorkbench');
+    if (box) {
+      box.innerHTML = '<div class="card">' +
+        '<div class="toolbar"><button type="button" class="act" id="dvBundleErrBack">← 返回</button></div>' +
+        err('读取 bundle 失败：' + e.message) + '</div>';
+      const backBtn = $('dvBundleErrBack');
+      if (backBtn) backBtn.addEventListener('click', () => renderDvMain());
+    }
+  }
+}
+
+function dvBundleFileContent(a, path) {
+  if (path === 'manifest.yaml') return decode(a.manifest);
+  const f = (a.files || []).find((x) => x.path === path);
+  return f ? decode(f.content) : '';
+}
+
+function renderDvBundlePage() {
+  const host = $('dvBundlePageHost');
+  if (!host || !dvBundleView || !dvDetail) return;
+  const bv = dvBundleView;
+  const a = bv.asset;
+  const name = bv.bundle;
+  const isMirror = !!a.mirror;
+  const backLabel = bv.returnTab === 'projects' ? '← 返回项目' : '← 返回资产与订阅';
+  const fileCount = (a.files || []).length + (a.manifest ? 1 : 0);
+  const bItems = (dvDetail.items || []).filter((it) => it.bundle === name);
+  const bStats = dvItemStats(bItems);
+
+  const barHTML = '<div class="dv-subpage-bar">' +
+    '<div class="dv-subpage-title">' +
+    '<button type="button" class="act" id="dvBundleBack">' + esc(backLabel) + '</button>' +
+    '<h3 class="mono">' + esc(name) + '</h3>' +
+    '<span class="tag">' + esc(bundleScopeLabel(a.scope)) + '</span>' +
+    (isMirror ? '<span class="tag">第三方 · 只读</span>' : '') +
+    (bv.dirty ? '<span class="tag warn">未保存</span>' : '') +
+    '</div>' +
+    '<div class="dv-filters">' +
+    '<button type="button" class="act' + (bv.viewTab === 'edit' ? ' on' : '') + '" data-bv-tab="edit">文件编辑（' + esc(fileCount) + '）</button>' +
+    '<button type="button" class="act' + (bv.viewTab === 'landing' ? ' on' : '') + '" data-bv-tab="landing">本机落盘（' + esc(bStats.landed) + '/' + esc(bStats.total) + '）</button>' +
+    '</div></div>';
+
+  let contentHTML = '';
+  if (bv.viewTab === 'landing') {
+    contentHTML = renderDvBundleLandingHTML(bItems);
+  } else {
+    const fileButtons = (a.files || []).map((f) =>
+      '<button type="button" class="dv-file-btn' + (bv.selectedPath === f.path ? ' on' : '') +
+      '" data-bv-file="' + esc(f.path) + '">' + esc(f.path) + '</button>'
+    ).join('') + (a.manifest
+      ? '<button type="button" class="dv-file-btn' + (bv.selectedPath === 'manifest.yaml' ? ' on' : '') +
+        '" data-bv-file="manifest.yaml">manifest.yaml（声明）</button>'
+      : '');
+    const initialText = dvBundleFileContent(a, bv.selectedPath);
+    bv.originalText = initialText;
+    contentHTML = (isMirror ? '<div class="banner">第三方只读镜像：' + esc(a.mirror.repository) + ' @ ' + esc(a.mirror.commit) + '</div>' : '') +
+      '<div class="dv-editor-grid">' +
+      '<div class="dv-file-list">' +
+      (isMirror ? '' : '<div class="toolbar" style="margin:0 0 8px">' +
+        '<button type="button" class="act" id="dvBundleAddFile">新增文件</button>' +
+        '<button type="button" class="act" id="dvBundleAddCred">新增受控文件</button>' +
+        '</div>') +
+      (fileButtons || empty('还没有文件')) +
+      '</div>' +
+      '<div class="dv-editor-pane">' +
+      '<div class="dv-sec-head"><h3 class="mono" style="color:var(--txt)">' + esc(bv.selectedPath || '未选择文件') + '</h3>' +
+      '<span id="dvDirtyTag">' + (bv.dirty ? '<span class="tag warn">有未保存改动</span>' : '') + '</span></div>' +
+      '<textarea id="dvBundleContent" class="dv-code"' + (isMirror || !bv.selectedPath ? ' readonly' : '') + '></textarea>' +
+      (isMirror || !bv.selectedPath ? '' :
+        '<label for="dvBundleMsg">提交说明</label><input id="dvBundleMsg" placeholder="例如：调整配置内容">' +
+        '<div class="toolbar" style="margin-top:12px"><button type="button" class="pri" id="dvBundleSave">保存并下发</button></div>') +
+      '</div></div>';
+  }
+
+  host.innerHTML = barHTML + contentHTML;
+
+  $('dvBundleBack').addEventListener('click', () => {
+    dvRunWithDirtyGuard(() => {
+      const targetTab = bv.returnTab || 'assets';
+      dvBundleView = null;
+      dvSubTab = targetTab;
+      renderDvMain();
     });
   });
 
-  if (dvBundleEditor) renderDvBundleCard();
-}
-
-async function dvOpenBundle(name) {
-  try {
-    const a = await api('read_asset', { bundle: name });
-    dvBundleEditor = { bundle: name, asset: a, selectedPath: '' };
-    if ((a.files || []).length) dvBundleEditor.selectedPath = a.files[0].path;
-    else if (a.manifest) dvBundleEditor.selectedPath = 'manifest.yaml';
-    renderDvBundleCard();
-  } catch (e) {
-    dvBundleEditor = null;
-    const slot = $('dvBundleCard');
-    if (slot) slot.innerHTML = '<div class="card">' + err('读取 bundle 失败：' + e.message) + '</div>';
-  }
-}
-
-function renderDvBundleCard() {
-  const slot = $('dvBundleCard');
-  if (!slot || !dvBundleEditor) return;
-  const a = dvBundleEditor.asset;
-  const name = dvBundleEditor.bundle;
-  const isMirror = !!a.mirror;
-  let itemRows = '';
-  if ((a.items || []).length) {
-    itemRows = '<table><thead><tr><th>条目</th><th>类型</th><th>路径</th></tr></thead><tbody>' +
-      a.items.map((it) => '<tr><td class="mono">' + esc(it.name) + '</td><td>' + esc(it.kind) + '</td><td class="mono">' + esc(it.path) + '</td></tr>').join('') +
-      '</tbody></table>';
-  }
-  let opts = (a.files || []).map((f) => '<option value="' + esc(f.path) + '">' + esc(f.path) + '</option>').join('');
-  if (a.manifest) opts += '<option value="manifest.yaml">manifest.yaml（声明）</option>';
-  slot.innerHTML = '<div class="card">' +
-    '<div class="dv-sec-head"><h3>Bundle：' + esc(name) + '（' + esc(bundleScopeLabel(a.scope)) + '）</h3>' +
-    '<button type="button" class="act" id="dvBundleClose">收起</button></div>' +
-    (isMirror ? '<p class="sub">第三方只读镜像：' + esc(a.mirror.repository) + ' @ ' + esc(a.mirror.commit) + '</p>' : '') +
-    itemRows +
-    '<label for="dvBundleFile">文件</label>' +
-    '<div class="toolbar" style="margin:0 0 6px"><select id="dvBundleFile" style="flex:1">' + opts + '</select>' +
-    (isMirror ? '' : ' <button type="button" class="act" id="dvBundleAddFile">新增文件</button> <button type="button" class="act" id="dvBundleAddCred">新增受控文件</button>') +
-    '</div>' +
-    '<label for="dvBundleContent">内容</label><textarea id="dvBundleContent"' + (isMirror ? ' readonly' : '') + '></textarea>' +
-    (isMirror ? '' : '<label for="dvBundleMsg">提交说明</label><input id="dvBundleMsg" placeholder="例如：调整配置内容">' +
-      '<div class="toolbar" style="margin-top:12px"><button type="button" class="pri" id="dvBundleSave">保存并下发</button></div>') +
-    '</div>';
-
-  const sel = $('dvBundleFile');
-  if (dvBundleEditor.selectedPath) sel.value = dvBundleEditor.selectedPath;
-  const fill = () => {
-    const p = sel.value;
-    dvBundleEditor.selectedPath = p;
-    if (p === 'manifest.yaml') $('dvBundleContent').value = decode(a.manifest);
-    else {
-      const f = (a.files || []).find((x) => x.path === p);
-      $('dvBundleContent').value = f ? decode(f.content) : '';
-    }
-  };
-  fill();
-  sel.addEventListener('change', fill);
-  $('dvBundleClose').addEventListener('click', () => {
-    dvBundleEditor = null;
-    slot.innerHTML = '';
+  host.querySelectorAll('[data-bv-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.bvTab;
+      if (next === bv.viewTab) return;
+      dvRunWithDirtyGuard(() => {
+        bv.viewTab = next;
+        renderDvBundlePage();
+      });
+    });
   });
-  if (!isMirror) {
-    $('dvBundleAddFile').addEventListener('click', () => dvAddBundleFile());
-    $('dvBundleAddCred').addEventListener('click', () => dvAddBundleFileItem());
-    $('dvBundleSave').addEventListener('click', () => dvSaveBundleFile());
+
+  if (bv.viewTab === 'edit') {
+    const ta = $('dvBundleContent');
+    ta.value = bv.originalText;
+    if (!isMirror && bv.selectedPath) {
+      ta.addEventListener('input', () => {
+        const nowDirty = ta.value !== bv.originalText;
+        if (nowDirty !== bv.dirty) {
+          bv.dirty = nowDirty;
+          const dt = $('dvDirtyTag');
+          if (dt) dt.innerHTML = bv.dirty ? '<span class="tag warn">有未保存改动</span>' : '';
+        }
+      });
+    }
+    host.querySelectorAll('[data-bv-file]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const p = btn.dataset.bvFile;
+        if (p === bv.selectedPath) return;
+        dvRunWithDirtyGuard(() => {
+          bv.selectedPath = p;
+          bv.dirty = false;
+          renderDvBundlePage();
+        });
+      });
+    });
+    if (!isMirror) {
+      const addF = $('dvBundleAddFile');
+      if (addF) addF.addEventListener('click', () => dvAddBundleFile());
+      const addC = $('dvBundleAddCred');
+      if (addC) addC.addEventListener('click', () => dvAddBundleFileItem());
+      const saveB = $('dvBundleSave');
+      if (saveB) saveB.addEventListener('click', () => dvSaveBundleFile());
+    }
   }
+}
+
+function renderDvBundleLandingHTML(bItems) {
+  if (!bItems.length) {
+    return '<div class="card">' + empty('该 bundle 当前没有渲染到这台设备的文件（可能未订阅或无匹配平面）。') + '</div>';
+  }
+  const groups = {};
+  for (const it of bItems) {
+    const key = dvLogicalItemKey(it);
+    if (!groups[key]) groups[key] = { key: key, kind: it.kind || 'file', name: it.name || key, items: [] };
+    groups[key].items.push(it);
+  }
+  const keys = Object.keys(groups).sort();
+  return keys.map((k) => {
+    const g = groups[k];
+    const st = dvItemStats(g.items);
+    const open = st.issues > 0 || g.items.length <= 3 ? ' open' : '';
+    const rows = g.items.map((it) => {
+      const paths = (it.paths || []).map((p) => '<span class="pathline">' + esc(p) + '</span>').join('');
+      return '<tr><td class="mono">' + esc(it.path || it.id) + '</td>' +
+        '<td class="mono paths">' + (paths || '—') + '</td>' +
+        '<td class="nowrap">' + dvStatusTag(it.status) + '</td>' +
+        '<td>' + esc(it.reason || (it.applied_at ? when(it.applied_at) : '—')) + '</td></tr>';
+    }).join('');
+    return '<details class="dv-group"' + open + '>' +
+      '<summary><span class="dv-group-title"><span class="tag">' + esc(g.kind) + '</span>' +
+      '<span class="mono">' + esc(g.name) + '</span>' +
+      '<span style="color:var(--mut);font-size:12px">' + esc(g.items.length) + ' 个文件</span></span>' +
+      dvStatsBadge(st) + '</summary>' +
+      '<div class="dv-group-body"><table><thead><tr><th>文件</th><th>落点</th><th>状态</th><th>说明 / 时间</th></tr></thead><tbody>' +
+      rows + '</tbody></table></div></details>';
+  }).join('');
 }
 
 function renderDvSecretsTab() {
@@ -2277,18 +2519,89 @@ function renderDvSecretsTab() {
   });
 }
 
+function renderDvDiagListHTML(items) {
+  const q = (dvItemSearch || '').trim().toLowerCase();
+  const filtered = items.filter((it) => {
+    if (dvItemFilter === 'issues' && it.status === 'landed') return false;
+    if (dvItemFilter === 'user' && it.plane !== 'user') return false;
+    if (dvItemFilter === 'project' && it.plane !== 'project') return false;
+    if (!q) return true;
+    const hay = [it.bundle, it.path, it.name, it.id, it.kind, it.reason, (it.paths || []).join(' ')].join(' ').toLowerCase();
+    return hay.includes(q);
+  });
+  if (!filtered.length) {
+    return empty(items.length ? '当前筛选或搜索下没有匹配条目。' : '当前没有渲染到该设备的资产条目。');
+  }
+  const groups = {};
+  for (const it of filtered) {
+    const b = it.bundle || '（未归属）';
+    if (!groups[b]) groups[b] = [];
+    groups[b].push(it);
+  }
+  const names = Object.keys(groups).sort();
+  const autoOpen = !!q || dvItemFilter === 'issues' || names.length === 1;
+  return names.map((bn) => {
+    const list = groups[bn];
+    const st = dvItemStats(list);
+    const open = autoOpen || st.issues > 0 ? ' open' : '';
+    const rows = list.map((it) => {
+      const paths = (it.paths || []).map((p) => '<span class="pathline">' + esc(p) + '</span>').join('');
+      return '<tr><td class="mono">' + esc(it.path || it.id) + '</td>' +
+        '<td class="nowrap">' + esc(it.kind || '—') + (it.secret ? ' <span class="tag warn">含密钥</span>' : '') + '</td>' +
+        '<td class="mono paths">' + (paths || '—') + '</td>' +
+        '<td class="nowrap">' + dvStatusTag(it.status) + '</td>' +
+        '<td>' + esc(it.reason || (it.applied_at ? when(it.applied_at) : '—')) + '</td></tr>';
+    }).join('');
+    return '<details class="dv-group"' + open + '>' +
+      '<summary><span class="dv-group-title"><span class="mono">' + esc(bn) + '</span>' +
+      '<span style="color:var(--mut);font-size:12px">' + esc(list.length) + ' 个文件</span></span>' +
+      dvStatsBadge(st) + '</summary>' +
+      '<div class="dv-group-body"><table><thead><tr><th>文件</th><th>类型</th><th>落点</th><th>状态</th><th>说明 / 时间</th></tr></thead><tbody>' +
+      rows + '</tbody></table></div></details>';
+  }).join('');
+}
+
 function renderDvStatusTab() {
   const d = dvDetail;
   const dev = d.device;
+  const isLocal = dvLocalID && dev.id === dvLocalID;
+  const reqVer = d.required_version || '';
+  const aligned = dev.reported_version && reqVer ? dev.reported_version === reqVer : null;
+  const kindText = dev.kind === 'mine' ? '我的设备' : '只接收设备';
+  const alignText = aligned === null ? '—' : (aligned ? '已对齐' : '需更新（要求 ' + reqVer + '）');
+  const alignCls = aligned === true ? 'ok' : (aligned === false ? 'bad' : '');
   const body = $('dvTabBody');
 
-  let info = '<div class="card"><h3>设备运行信息</h3>' +
+  const info = '<div class="card"><h3>设备运行信息</h3>' +
+    row('设备名称', dev.name || '（未命名）') +
     row('设备 ID', dev.id) +
+    row('设备类型', kindText) +
+    row('平台', (dev.os || '?') + ' / ' + (dev.arch || '?')) +
+    row('在线状态', dev.revoked ? '已吊销' : (dev.online ? '在线' : '离线'), dev.revoked ? 'bad' : (dev.online ? 'ok' : 'warn')) +
+    row('代理版本', dev.reported_version || '—') +
+    row('版本对齐', alignText, alignCls) +
+    row('落点差异', dev.drift > 0 ? dev.drift + ' 条' : '0', dev.drift > 0 ? 'warn' : 'ok') +
+    row('最近在线', when(dev.last_seen)) +
     row('登记时间', when(dev.registered_at)) +
     row('证书到期', when(dev.cert_not_after)) +
     row('用户主目录', dev.home_dir || '尚未上报') +
     row('支持额外落点根', (dev.roots || []).join('、') || '无') +
     '</div>';
+
+  let localHTML = '';
+  if (isLocal && dvLocalStatus) {
+    const ls = dvLocalStatus;
+    localHTML = '<div class="card"><h3>本机代理状态</h3>' +
+      row('服务地址', ls.server_url) +
+      row('监听地址', ls.http_addr) +
+      row('云端版本', ls.server_version) +
+      row('最近同步', when(ls.last_sync)) +
+      row('CA 状态', ls.ca_state || '—', ls.ca_state === 'ready' ? 'ok' : 'warn') +
+      row('自动更新检查间隔', ls.update_interval_sec ? ls.update_interval_sec + ' 秒' : '—') +
+      row('日志路径', ls.log_path || '—') +
+      (ls.last_error ? row('最近错误', ls.last_error, 'bad') : '') +
+      '</div>';
+  }
 
   let alertsHTML = '';
   if ((d.render_alerts || []).length) {
@@ -2313,7 +2626,47 @@ function renderDvStatusTab() {
   }
   ovHTML += '</div>';
 
-  body.innerHTML = info + alertsHTML + credHTML + ovHTML;
+  const items = d.items || [];
+  const itemStats = dvItemStats(items);
+  const diagHTML = '<div class="card"><details id="dvDiagDetails"' + (dvDiagOpen ? ' open' : '') + '>' +
+    '<summary class="dv-diag-summary"><span>全部落盘明细诊断（按 Bundle 分组，共 ' + esc(items.length) + ' 个文件）</span>' +
+    dvStatsBadge(itemStats) + '</summary>' +
+    '<div style="margin-top:12px">' +
+    '<div class="toolbar">' +
+    '<div class="dv-filters">' +
+    '<button type="button" class="act' + (dvItemFilter === 'all' ? ' on' : '') + '" data-dv-flt="all">全部</button>' +
+    '<button type="button" class="act' + (dvItemFilter === 'issues' ? ' on' : '') + '" data-dv-flt="issues">异常与待处理</button>' +
+    '<button type="button" class="act' + (dvItemFilter === 'user' ? ' on' : '') + '" data-dv-flt="user">用户平面</button>' +
+    '<button type="button" class="act' + (dvItemFilter === 'project' ? ' on' : '') + '" data-dv-flt="project">项目平面</button>' +
+    '</div>' +
+    '<input id="dvDiagSearch" class="dv-search" type="search" placeholder="搜索 bundle、文件名、路径或原因" value="' + esc(dvItemSearch) + '">' +
+    '</div>' +
+    '<div id="dvDiagList">' + renderDvDiagListHTML(items) + '</div>' +
+    '</div></details></div>';
+
+  body.innerHTML = info + localHTML + alertsHTML + credHTML + ovHTML + diagHTML;
+
+  const diag = $('dvDiagDetails');
+  if (diag) {
+    diag.addEventListener('toggle', () => {
+      dvDiagOpen = diag.open;
+    });
+  }
+  const search = $('dvDiagSearch');
+  if (search) {
+    search.addEventListener('input', () => {
+      dvItemSearch = search.value || '';
+      const list = $('dvDiagList');
+      if (list) list.innerHTML = renderDvDiagListHTML(items);
+    });
+  }
+  body.querySelectorAll('[data-dv-flt]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      dvItemFilter = btn.dataset.dvFlt;
+      dvDiagOpen = true;
+      renderDvStatusTab();
+    });
+  });
 }
 
 // ---------- 设备视角写操作（全部经过 confirmDo 二次确认） ----------
@@ -2362,7 +2715,7 @@ function dvEditUserSubs(dev, userBundles) {
 }
 
 function dvNewBundle() {
-  confirmDo('新建 bundle', '新建后可在当前设备视角订阅并编辑文件。', async () => {
+  confirmDo('新建 bundle', '新建后将进入二级详情页编辑文件。', async () => {
     const name = ($('cfDvBundleName').value || '').trim();
     const scope = $('cfDvBundleScope').value;
     if (!name) throw new Error('名称不能为空');
@@ -2374,8 +2727,9 @@ function dvNewBundle() {
       manifest: encode('name: ' + name + '\nitems: []\n'),
       message: '新建 bundle ' + name
     });
+    const backTab = scope === 'project' ? 'projects' : 'assets';
     await loadDvDetail(dvSelectedID, false);
-    await dvOpenBundle(name);
+    await dvOpenBundle(name, backTab, 'edit');
   }, {
     okText: '创建',
     extraHTML: '<label for="cfDvBundleName">bundle 名</label><input id="cfDvBundleName" placeholder="例如 work-skills">' +
@@ -2384,14 +2738,15 @@ function dvNewBundle() {
 }
 
 function dvAddBundleFile() {
-  if (!dvBundleEditor) return;
+  if (!dvBundleView) return;
   confirmDo('新增文件', '添加后点「保存并下发」才会写入云端。', async () => {
     const p = ($('cfDvNewPath').value || '').trim();
     if (!p) throw new Error('路径不能为空');
-    if ((dvBundleEditor.asset.files || []).some((f) => f.path === p)) throw new Error('这个路径已经存在');
-    dvBundleEditor.asset.files = (dvBundleEditor.asset.files || []).concat([{ path: p, content: '' }]);
-    dvBundleEditor.selectedPath = p;
-    renderDvBundleCard();
+    if ((dvBundleView.asset.files || []).some((f) => f.path === p)) throw new Error('这个路径已经存在');
+    dvBundleView.asset.files = (dvBundleView.asset.files || []).concat([{ path: p, content: '' }]);
+    dvBundleView.selectedPath = p;
+    dvBundleView.dirty = true;
+    renderDvBundlePage();
   }, {
     okText: '添加',
     extraHTML: '<label for="cfDvNewPath">文件路径</label><input id="cfDvNewPath" placeholder="例如 demo/SKILL.md">'
@@ -2399,9 +2754,10 @@ function dvAddBundleFile() {
 }
 
 function dvAddBundleFileItem() {
-  if (!dvBundleEditor) return;
-  const a = dvBundleEditor.asset;
-  const bundle = dvBundleEditor.bundle;
+  if (!dvBundleView) return;
+  const a = dvBundleView.asset;
+  const bundle = dvBundleView.bundle;
+  const backTab = dvBundleView.returnTab;
   confirmDo('新增受控文件', '含密钥的文件只写密钥名占位符，明文放在密钥页。写入会立刻下发。', async () => {
     const root = $('cfDvFiRoot').value;
     const target = ($('cfDvFiTarget').value || '').trim();
@@ -2427,7 +2783,8 @@ function dvAddBundleFileItem() {
       manifest: encode(manifest),
       message: '设备视角新增受控文件 ' + root + '/' + target
     });
-    await dvOpenBundle(bundle);
+    dvBundleView.dirty = false;
+    await dvOpenBundle(bundle, backTab, 'edit');
     await loadDvDetail(dvSelectedID, true);
   }, {
     okText: '写入并下发',
@@ -2440,10 +2797,11 @@ function dvAddBundleFileItem() {
 }
 
 function dvSaveBundleFile() {
-  if (!dvBundleEditor) return;
-  const bundle = dvBundleEditor.bundle;
-  const a = dvBundleEditor.asset;
-  const path = $('dvBundleFile').value;
+  if (!dvBundleView) return;
+  const bundle = dvBundleView.bundle;
+  const a = dvBundleView.asset;
+  const backTab = dvBundleView.returnTab;
+  const path = dvBundleView.selectedPath;
   const text = $('dvBundleContent').value;
   const msg = ($('dvBundleMsg').value || '').trim();
   const files = (a.files || []).map((f) => ({
@@ -2462,7 +2820,8 @@ function dvSaveBundleFile() {
       manifest: manifestRaw || null,
       message: msg || ('设备视角修改 ' + path)
     });
-    await dvOpenBundle(bundle);
+    dvBundleView.dirty = false;
+    await dvOpenBundle(bundle, backTab, 'edit');
     await loadDvDetail(dvSelectedID, true);
   }, { okText: '写入并下发' });
 }

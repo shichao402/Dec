@@ -101,39 +101,23 @@ dialog::backdrop { background:rgba(0,0,0,.4); }
 .dlg-foot { display:flex; justify-content:flex-end; gap:8px; padding:14px 22px; border-top:1px solid var(--line); }
 .banner { padding:10px 14px; border-radius:8px; font-size:13px; margin-bottom:14px; border:1px solid var(--line); background:var(--card); }
 .banner.bad { border-color:var(--bad); color:var(--bad); }
-.dv-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:14px; }
+.dv-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
 .dv-head .sub { margin:0; }
 .dv-summary { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
-.dv-layout { display:grid; grid-template-columns:232px minmax(0, 1fr); gap:16px; align-items:start; }
-@media (max-width: 780px) { .dv-layout { grid-template-columns:1fr; } }
-.dv-side { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:8px; }
-.dv-side-title { font-size:12px; color:var(--mut); padding:4px 8px 8px; font-weight:500; }
-.dv-item { display:block; width:100%; text-align:left; background:transparent; border:1px solid transparent; border-radius:8px; padding:9px 10px; margin-bottom:4px; cursor:pointer; color:var(--txt); font:inherit; }
-.dv-item:last-child { margin-bottom:0; }
-.dv-item:hover { background:var(--bg); }
-.dv-item.on { background:var(--bg); border-color:var(--line); }
-.dv-item.revoked { opacity:.6; }
-.dv-item-top { display:flex; align-items:center; gap:7px; font-weight:500; font-size:13px; }
-.dv-item-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; }
-.dv-item-meta { font-size:11px; color:var(--mut); margin-top:3px; display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
-.dv-dot { width:7px; height:7px; border-radius:50%; background:var(--warn); flex:0 0 auto; }
-.dv-dot.ok { background:var(--ok); }
-.dv-dot.bad { background:var(--bad); }
-.dv-main { min-width:0; }
-.dv-card-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:10px; }
-.dv-title { margin:0; font-size:17px; font-weight:600; color:var(--txt); }
-.dv-meta-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(175px, 1fr)); gap:8px 16px; margin-top:10px; padding-top:10px; border-top:1px dashed var(--line); font-size:12px; }
-.dv-kv { min-width:0; }
-.dv-kv .k { display:block; font-size:11px; }
-.dv-kv .v { display:block; text-align:left; font-size:12px; }
+.dv-topbar { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 14px; margin-bottom:14px; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.dv-picker { display:flex; align-items:center; gap:10px; flex-wrap:wrap; min-width:0; flex:1; }
+.dv-picker select { width:auto; min-width:220px; max-width:380px; font-weight:500; }
+.dv-picker-tags { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
 .dv-subnav { display:flex; gap:4px; margin-bottom:14px; border-bottom:1px solid var(--line); padding-bottom:8px; flex-wrap:wrap; }
-.dv-subnav button { background:transparent; border:1px solid transparent; color:var(--mut); font:inherit; font-size:13px; padding:5px 12px; border-radius:7px; cursor:pointer; }
+.dv-subnav button { background:transparent; border:1px solid transparent; color:var(--mut); font:inherit; font-size:13px; padding:6px 13px; border-radius:7px; cursor:pointer; }
 .dv-subnav button:hover { background:var(--card); color:var(--txt); }
 .dv-subnav button.on { background:var(--card); border-color:var(--line); color:var(--txt); font-weight:500; }
 .dv-sec-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:10px; }
 .dv-sec-head h3 { margin:0; }
-.dv-filters { display:flex; gap:6px; flex-wrap:wrap; }
+.dv-stat-bar { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 14px; margin-bottom:14px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; font-size:13px; }
+.dv-filters { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
 .dv-filters button.on { border-color:var(--txt); font-weight:500; }
+.dv-search { width:auto; min-width:220px; flex:1; max-width:360px; padding:5px 10px; font-size:13px; }
 .dv-proj { border:1px solid var(--line); border-radius:8px; padding:12px 14px; margin-bottom:10px; }
 .dv-proj:last-child { margin-bottom:0; }
 .dv-proj-head { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:6px; }
@@ -142,7 +126,29 @@ dialog::backdrop { background:rgba(0,0,0,.4); }
 .dv-note.bad { color:var(--bad); }
 .dv-note.warn { color:var(--warn); }
 .dv-proj .toolbar { margin:10px 0 0; }
-.dv-divider { font-size:11px; color:var(--mut); padding:8px 8px 4px; margin-top:4px; border-top:1px dashed var(--line); }
+.dv-subpage-bar { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:14px; }
+.dv-subpage-title { display:flex; align-items:center; gap:8px; flex-wrap:wrap; min-width:0; }
+.dv-subpage-title h3 { margin:0; font-size:16px; color:var(--txt); }
+.dv-editor-grid { display:grid; grid-template-columns:260px minmax(0, 1fr); gap:14px; align-items:start; }
+@media (max-width: 820px) { .dv-editor-grid { grid-template-columns:1fr; } }
+.dv-file-list { border:1px solid var(--line); border-radius:8px; background:var(--card); padding:8px; max-height:520px; overflow:auto; }
+.dv-file-btn { display:block; width:100%; text-align:left; background:transparent; border:1px solid transparent; border-radius:6px; padding:6px 8px; margin-bottom:2px; color:var(--txt); cursor:pointer; font:inherit; font-size:12px; font-family:ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap:anywhere; }
+.dv-file-btn:hover { background:var(--bg); }
+.dv-file-btn.on { background:var(--bg); border-color:var(--line); font-weight:600; }
+.dv-editor-pane { border:1px solid var(--line); border-radius:8px; background:var(--card); padding:14px 16px; min-width:0; }
+.dv-code { min-height:360px; font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:12px; line-height:1.5; }
+.dv-group { border:1px solid var(--line); border-radius:8px; margin-bottom:10px; background:var(--card); }
+.dv-group:last-child { margin-bottom:0; }
+.dv-group > summary { cursor:pointer; padding:10px 12px; font-size:13px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; list-style:none; }
+.dv-group > summary::-webkit-details-marker { display:none; }
+.dv-group > summary::before { content:"▸"; color:var(--mut); margin-right:6px; }
+.dv-group[open] > summary::before { content:"▾"; }
+.dv-group[open] > summary { border-bottom:1px solid var(--line); }
+.dv-group-body { padding:8px 12px; }
+.dv-group-title { display:flex; align-items:center; gap:8px; flex-wrap:wrap; flex:1; min-width:0; }
+.dv-diag-summary { cursor:pointer; font-size:13px; font-weight:500; color:var(--txt); display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+.dv-linkbtn { background:transparent; border:0; padding:0; color:var(--txt); text-decoration:underline; text-underline-offset:2px; font:inherit; cursor:pointer; }
+.dv-linkbtn:hover { opacity:.75; }
 </style>
 </head>
 <body>
@@ -330,17 +336,15 @@ dialog::backdrop { background:rgba(0,0,0,.4); }
     <div class="dv-head">
       <div>
         <h2>设备视角</h2>
-        <p class="sub">从任意一台「我的设备」集中管理全部设备的资产、项目目录授权、密钥与诊断状态。</p>
+        <p class="sub">集中管理选定设备的全局资产、项目授权、密钥与运行状态。</p>
       </div>
       <div class="dv-summary">
         <span id="dvSummary"></span>
-        <button type="button" class="act" onclick="loadDeviceView()">刷新</button>
+        <button type="button" class="act" onclick="loadDeviceView(true)">刷新</button>
       </div>
     </div>
-    <div class="dv-layout">
-      <aside class="dv-side" id="dvDeviceList" aria-label="设备列表"></aside>
-      <div class="dv-main" id="dvWorkbench" aria-live="polite"></div>
-    </div>
+    <div class="dv-topbar" id="dvDeviceBar"></div>
+    <div id="dvWorkbench" aria-live="polite"></div>
   </section>
 </main>
 

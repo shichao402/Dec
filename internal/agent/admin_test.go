@@ -404,10 +404,13 @@ func TestAdminAddLocalProjectExternalGuidance(t *testing.T) {
 func TestAdminDeviceViewTab(t *testing.T) {
 	l := newTestLoopback(t, LoopbackOptions{})
 	body := getPath(t, l, "/admin").Body.String()
-	for _, want := range []string{`data-page="device-view"`, `id="page-device-view"`, `id="dvDeviceList"`, `id="dvWorkbench"`} {
+	for _, want := range []string{`data-page="device-view"`, `id="page-device-view"`, `id="dvDeviceBar"`, `id="dvWorkbench"`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("管理面缺少设备视角元素 %s", want)
 		}
+	}
+	if strings.Contains(body, `id="dvDeviceList"`) {
+		t.Fatal("设备视角已改为顶部下拉切换，不应再渲染旧左侧栏 dvDeviceList")
 	}
 
 	writes := map[string]string{
@@ -442,6 +445,30 @@ func TestAdminDeviceViewTab(t *testing.T) {
 		}
 	}
 
+	bar := funcBody(t, adminJS, "renderDvDeviceBar")
+	if !strings.Contains(bar, `id="dvDeviceSelect"`) {
+		t.Fatal("renderDvDeviceBar 应渲染顶部设备切换下拉框 dvDeviceSelect")
+	}
+	main := funcBody(t, adminJS, "renderDvMain")
+	for _, tab := range []string{`data-dv-tab="assets"`, `data-dv-tab="projects"`, `data-dv-tab="secrets"`, `data-dv-tab="status"`} {
+		if !strings.Contains(main, tab) {
+			t.Fatalf("renderDvMain 缺少子页签 %s", tab)
+		}
+	}
+	if !strings.Contains(main, "renderDvBundlePage()") {
+		t.Fatal("renderDvMain 应在打开 bundle 时切入二级页 renderDvBundlePage")
+	}
+	bpage := funcBody(t, adminJS, "renderDvBundlePage")
+	if !strings.Contains(bpage, `id="dvBundleBack"`) {
+		t.Fatal("二级页 renderDvBundlePage 缺少返回按钮 dvBundleBack")
+	}
+	statusTab := funcBody(t, adminJS, "renderDvStatusTab")
+	for _, want := range []string{`id="dvDiagDetails"`, `id="dvDiagSearch"`, `renderDvDiagListHTML(`} {
+		if !strings.Contains(statusTab, want) {
+			t.Fatalf("renderDvStatusTab 缺少落盘诊断结构 %s", want)
+		}
+	}
+
 	secTab := funcBody(t, adminJS, "renderDvSecretsTab")
 	if strings.Contains(secTab, "read_secret") {
 		t.Fatal("设备视角密钥列表不应直接读取明文")
@@ -454,7 +481,7 @@ func TestAdminDeviceViewTab(t *testing.T) {
 		t.Fatal("设备视角查看明文应带上理由")
 	}
 
-	for _, fn := range []string{"renderDvSidebar", "renderDvMain", "renderDvAssetsTab", "renderDvBundleCard", "renderDvSecretsTab", "renderDvStatusTab"} {
+	for _, fn := range []string{"renderDvDeviceBar", "renderDvMain", "renderDvAssetsTab", "renderDvProjectsTab", "renderDvBundlePage", "renderDvSecretsTab", "renderDvStatusTab"} {
 		fnSrc := funcBody(t, adminJS, fn)
 		if fnSrc == "" {
 			t.Fatalf("找不到函数 %s", fn)
