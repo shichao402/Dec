@@ -155,6 +155,23 @@ dialog::backdrop { background:rgba(0,0,0,.4); }
 .dv-bundle-cell { white-space:nowrap; }
 .dv-host-chips { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
 .tag.off { opacity:.55; text-decoration:line-through; }
+.dv-ref-list { display:flex; flex-direction:column; gap:4px; }
+.dv-ref-item { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.dv-mini-details { margin-top:4px; font-size:12px; color:var(--mut); }
+.dv-mini-details > summary { cursor:pointer; user-select:none; }
+.dv-mini-details[open] > summary { margin-bottom:4px; }
+.dv-subgroup { border:1px dashed var(--line); border-radius:6px; margin-bottom:8px; }
+.dv-subgroup:last-child { margin-bottom:0; }
+.dv-subgroup > summary { cursor:pointer; padding:6px 10px; font-size:12px; color:var(--mut); display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; list-style:none; }
+.dv-subgroup > summary::-webkit-details-marker { display:none; }
+.dv-subgroup > summary::before { content:"▸"; margin-right:4px; }
+.dv-subgroup[open] > summary::before { content:"▾"; }
+.dv-subgroup-body { padding:4px 8px 8px; }
+.dv-select { width:auto; padding:4px 8px; font-size:12px; }
+.dv-seg { display:inline-flex; border:1px solid var(--line); border-radius:7px; overflow:hidden; }
+.dv-seg button { background:transparent; border:0; border-right:1px solid var(--line); color:var(--mut); font:inherit; font-size:12px; padding:4px 10px; cursor:pointer; }
+.dv-seg button:last-child { border-right:0; }
+.dv-seg button.on { background:var(--bg); color:var(--txt); font-weight:500; }
 </style>
 </head>
 <body>

@@ -451,7 +451,7 @@ func TestAdminDeviceViewTab(t *testing.T) {
 		t.Fatal("renderDvDeviceBar 应渲染顶部设备切换下拉框 dvDeviceSelect")
 	}
 	main := funcBody(t, adminJS, "renderDvMain")
-	for _, tab := range []string{`data-dv-tab="assets"`, `data-dv-tab="projects"`, `data-dv-tab="secrets"`, `data-dv-tab="status"`} {
+	for _, tab := range []string{`data-dv-tab="assets"`, `data-dv-tab="projects"`, `data-dv-tab="secrets"`, `data-dv-tab="landing"`, `data-dv-tab="overrides"`, `data-dv-tab="status"`} {
 		if !strings.Contains(main, tab) {
 			t.Fatalf("renderDvMain 缺少子页签 %s", tab)
 		}
@@ -477,10 +477,29 @@ func TestAdminDeviceViewTab(t *testing.T) {
 	if strings.Contains(bsec, "read_secret") || strings.Contains(bsec, ".value") {
 		t.Fatal("二级页引用密钥列表不应读取或渲染明文值")
 	}
+	if !strings.Contains(bsec, "data-bv-jump-file") {
+		t.Fatal("二级页引用密钥列表应支持点击跳转到对应引用文件")
+	}
+	landingTab := funcBody(t, adminJS, "renderDvLandingTab")
+	for _, want := range []string{`id="dvDiagSearch"`, `id="dvDiagPlane"`, `data-dv-flt`, `renderDvDiagListHTML(`} {
+		if !strings.Contains(landingTab, want) {
+			t.Fatalf("renderDvLandingTab 缺少落盘明细筛选结构 %s", want)
+		}
+	}
+	ovTab := funcBody(t, adminJS, "renderDvOverridesTab")
+	for _, want := range []string{`id="dvOvSearch"`, `data-dv-ov-range`} {
+		if !strings.Contains(ovTab, want) {
+			t.Fatalf("renderDvOverridesTab 缺少覆盖记录筛选结构 %s", want)
+		}
+	}
+	ovList := funcBody(t, adminJS, "renderDvOverridesListHTML")
+	if !strings.Contains(ovList, "dvParseAssetID(") {
+		t.Fatal("renderDvOverridesListHTML 应按 bundle 归类覆盖记录")
+	}
 	statusTab := funcBody(t, adminJS, "renderDvStatusTab")
-	for _, want := range []string{`id="dvDiagDetails"`, `id="dvDiagSearch"`, `renderDvDiagListHTML(`} {
-		if !strings.Contains(statusTab, want) {
-			t.Fatalf("renderDvStatusTab 缺少落盘诊断结构 %s", want)
+	for _, forbidden := range []string{"credSlotsTable(", `id="dvDiagDetails"`, "该设备本地改动覆盖记录"} {
+		if strings.Contains(statusTab, forbidden) {
+			t.Fatalf("renderDvStatusTab 不应再包含已拆分或重复的结构 %s", forbidden)
 		}
 	}
 
@@ -491,12 +510,40 @@ func TestAdminDeviceViewTab(t *testing.T) {
 	if strings.Contains(secTab, ".value") {
 		t.Fatal("设备视角密钥列表不应渲染明文值")
 	}
+	for _, want := range []string{"dvSecSearch", "data-dv-sec-flt", "data-dv-sec-view"} {
+		if !strings.Contains(secTab, want) {
+			t.Fatalf("renderDvSecretsTab 缺少 %s", want)
+		}
+	}
+	for _, fn := range []string{"renderDvSecretsByKeyHTML", "renderDvSecretsByBundleHTML", "renderDvRefItemHTML"} {
+		fnSrc := funcBody(t, adminJS, fn)
+		if fnSrc == "" {
+			t.Fatalf("找不到函数 %s", fn)
+		}
+		if strings.Contains(fnSrc, "read_secret") || strings.Contains(fnSrc, ".value") {
+			t.Fatalf("%s 不应读取或渲染密钥明文值", fn)
+		}
+	}
+	if !strings.Contains(funcBody(t, adminJS, "renderDvRefItemHTML"), "data-dv-open-bundle") ||
+		!strings.Contains(funcBody(t, adminJS, "renderDvRefItemHTML"), "data-dv-open-file") {
+		t.Fatal("renderDvRefItemHTML 应支持点击跳转到对应 Bundle 文件")
+	}
+	if !strings.Contains(funcBody(t, adminJS, "renderDvSecretsByBundleHTML"), "data-dv-open-bundle") ||
+		!strings.Contains(funcBody(t, adminJS, "renderDvSecretsByBundleHTML"), "data-dv-open-file") {
+		t.Fatal("renderDvSecretsByBundleHTML 应支持点击跳转到对应 Bundle 文件")
+	}
 	reveal := funcBody(t, adminJS, "dvRevealSecret")
 	if !strings.Contains(reveal, "reason") {
 		t.Fatal("设备视角查看明文应带上理由")
 	}
 
-	for _, fn := range []string{"renderDvDeviceBar", "renderDvHostsBar", "renderDvMain", "renderDvAssetsTab", "renderDvProjectsTab", "renderDvBundlePage", "renderDvBundleSecretsHTML", "renderDvSecretsTab", "renderDvStatusTab"} {
+	for _, fn := range []string{
+		"renderDvDeviceBar", "renderDvHostsBar", "renderDvMain", "renderDvAssetsTab",
+		"renderDvProjectsTab", "renderDvBundlePage", "renderDvBundleSecretsHTML",
+		"renderDvRefItemHTML", "renderDvSecretsByKeyHTML", "renderDvSecretsByBundleHTML",
+		"renderDvSecretsTab", "renderDvLandingTab", "renderDvDiagListHTML",
+		"renderDvOverridesTab", "renderDvOverridesListHTML", "renderDvStatusTab",
+	} {
 		fnSrc := funcBody(t, adminJS, fn)
 		if fnSrc == "" {
 			t.Fatalf("找不到函数 %s", fn)

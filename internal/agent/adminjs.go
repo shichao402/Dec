@@ -1760,8 +1760,13 @@ let dvDetail = null;
 let dvLocalID = '';
 let dvLocalStatus = null;
 let dvItemFilter = 'all';
+let dvItemPlane = 'all';
 let dvItemSearch = '';
-let dvDiagOpen = false;
+let dvSecFilter = 'all';
+let dvSecView = 'secret';
+let dvSecSearch = '';
+let dvOvRange = 'all';
+let dvOvSearch = '';
 let dvBundleView = null;
 let dvLoadSeq = 0;
 let dvFollowUpTimer = null;
@@ -2054,6 +2059,120 @@ function dvSubIcon(subscribed, yesTitle, noTitle) {
     '</svg></span>';
 }
 
+function bindDvSearch(id, onInput) {
+  const el = $(id);
+  if (!el) return;
+  el.addEventListener('input', () => {
+    onInput(el.value || '');
+  });
+}
+
+function dvParseAssetID(id) {
+  const raw = String(id || '');
+  if (!raw.startsWith('asset:')) {
+    return { bundle: '', item: raw };
+  }
+  const rest = raw.slice(6);
+  const idx = rest.indexOf(':');
+  if (idx < 0) return { bundle: rest, item: '' };
+  const bundle = rest.slice(0, idx);
+  let item = rest.slice(idx + 1);
+  if (item.startsWith('@')) {
+    const idx2 = item.indexOf(':');
+    if (idx2 >= 0) item = item.slice(idx2 + 1);
+  }
+  return { bundle: bundle, item: item };
+}
+
+function dvBundleExists(name) {
+  if (!name || !dvDetail) return false;
+  return (dvDetail.user_bundles || []).some((b) => b.name === name) ||
+    (dvDetail.project_bundles || []).some((b) => b.name === name);
+}
+
+function dvKindLabel(kind) {
+  const map = {
+    file: '受控文件 / 凭据',
+    env: '环境变量',
+    mcp: 'MCP 服务',
+    rule: 'Rule 规则',
+    skill: 'Skill 技能'
+  };
+  return map[kind] || '告警 / 其他';
+}
+
+function dvSecretRefContext(d) {
+  const userSub = {};
+  const projByBundle = {};
+  const bundleScope = {};
+  const itemsByRef = {};
+  for (const b of (d.user_bundles || [])) {
+    bundleScope[b.name] = b.scope || 'user';
+    if (b.subscribed) userSub[b.name] = true;
+  }
+  for (const b of (d.project_bundles || [])) {
+    bundleScope[b.name] = b.scope || 'project';
+  }
+  for (const p of (d.projects || [])) {
+    const label = p.name || p.id;
+    for (const bn of (p.bundles || [])) {
+      if (!projByBundle[bn]) projByBundle[bn] = [];
+      if (!projByBundle[bn].includes(label)) projByBundle[bn].push(label);
+    }
+  }
+  for (const it of (d.items || [])) {
+    if (!it.bundle || !it.path) continue;
+    const key = it.bundle + '\x00' + it.path;
+    if (!itemsByRef[key]) itemsByRef[key] = [];
+    itemsByRef[key].push(it);
+  }
+  return {
+    userSub: userSub,
+    projByBundle: projByBundle,
+    bundleScope: bundleScope,
+    itemsByRef: itemsByRef
+  };
+}
+
+function renderDvRefItemHTML(ref, ctx, returnTab, isDeviceRef) {
+  const bundle = ref.bundle || '';
+  const item = ref.item || '';
+  const matched = (ctx.itemsByRef[bundle + '\x00' + item] || []);
+  const pathsTitle = matched.reduce((acc, it) => acc.concat(it.paths || []), []).join('\n');
+  const titleAttr = pathsTitle ? ' title="' + esc(pathsTitle) + '"' : '';
+  const label = item ? (bundle + ' / ' + item) : bundle;
+  let html = '<div class="dv-ref-item">';
+  if (dvBundleExists(bundle)) {
+    html += '<button type="button" class="dv-linkbtn mono" data-dv-open-bundle="' + esc(bundle) +
+      '" data-dv-open-tab="' + esc(returnTab) + '" data-dv-open-view="edit" data-dv-open-file="' +
+      esc(item) + '"' + titleAttr + '>' + esc(label) + '</button>';
+  } else {
+    html += '<span class="mono"' + titleAttr + '>' + esc(label) + '</span>';
+  }
+  if (matched.length && matched[0].kind) {
+    html += ' <span class="tag">' + esc(matched[0].kind) + '</span>';
+  }
+  if (isDeviceRef) {
+    if (ctx.userSub[bundle]) {
+      html += ' <span class="tag ok">全局</span>';
+    }
+    const projs = ctx.projByBundle[bundle] || [];
+    for (const pn of projs) {
+      html += ' <span class="tag ok">项目: ' + esc(pn) + '</span>';
+    }
+    const bad = matched.find((it) => it.status !== 'landed');
+    if (bad) {
+      html += ' ' + dvStatusTag(bad.status);
+    }
+  } else {
+    const scope = ctx.bundleScope[bundle];
+    const scopeLabel = scope === 'user' ? '全局 · 未订阅' : (scope === 'project' ? '项目 · 未订阅' : '未订阅');
+    html += ' <span class="tag">' + esc(scopeLabel) + '</span>';
+  }
+  html += '</div>';
+  return html;
+}
+
 function dvBundleSecrets(bundleName) {
   const d = dvDetail || {};
   const map = {};
@@ -2061,6 +2180,7 @@ function dvBundleSecrets(bundleName) {
     const refs = (s.all_refs && s.all_refs.length ? s.all_refs : (s.device_refs || []));
     const matched = refs.filter((r) => r.bundle === bundleName);
     if (!matched.length) continue;
+    const otherRefs = refs.filter((r) => r.bundle !== bundleName);
     map[s.name] = {
       name: s.name,
       notes: s.notes || '',
@@ -2068,7 +2188,8 @@ function dvBundleSecrets(bundleName) {
       delivered: !!s.delivered,
       missing: !!s.missing,
       needs_rotation: !!s.needs_rotation,
-      bundle_items: matched.map((r) => r.item)
+      bundle_items: matched.map((r) => r.item),
+      other_refs: otherRefs
     };
   }
   const allBundles = (d.user_bundles || []).concat(d.project_bundles || []);
@@ -2076,7 +2197,7 @@ function dvBundleSecrets(bundleName) {
     if (b.name !== bundleName) continue;
     for (const sn of (b.secret_names || [])) {
       if (!map[sn]) {
-        map[sn] = { name: sn, notes: '', delivered: false, missing: true, needs_rotation: false, bundle_items: [] };
+        map[sn] = { name: sn, notes: '', delivered: false, missing: true, needs_rotation: false, bundle_items: [], other_refs: [] };
       }
     }
   }
@@ -2146,7 +2267,8 @@ function renderDvMain() {
   }).length;
   const usedSecrets = (d.secrets || []).filter((x) => x.used_by_device || x.missing);
   const secAlertCount = usedSecrets.filter((x) => x.missing || x.needs_rotation).length;
-  const statusAlertCount = (d.render_alerts || []).length + ((dev.drift || 0) > 0 ? 1 : 0) + (aligned === false ? 1 : 0);
+  const overrides = d.overrides || [];
+  const statusAlertCount = (d.render_alerts || []).length + (aligned === false ? 1 : 0);
 
   const subnav = '<div class="dv-subnav" role="tablist">' +
     '<button type="button" role="tab" data-dv-tab="assets" class="' + (dvSubTab === 'assets' ? 'on' : '') + '">资产与订阅' +
@@ -2155,6 +2277,9 @@ function renderDvMain() {
       (projAlertCount ? ' <span class="tag warn">' + esc(projAlertCount) + '</span>' : '') + '</button>' +
     '<button type="button" role="tab" data-dv-tab="secrets" class="' + (dvSubTab === 'secrets' ? 'on' : '') + '">密钥（' + esc(usedSecrets.length) + '）' +
       (secAlertCount ? ' <span class="tag bad">' + esc(secAlertCount) + '</span>' : '') + '</button>' +
+    '<button type="button" role="tab" data-dv-tab="landing" class="' + (dvSubTab === 'landing' ? 'on' : '') + '">落盘明细（' + esc(items.length) + '）' +
+      (issueCount ? ' <span class="tag warn">' + esc(issueCount) + '</span>' : '') + '</button>' +
+    '<button type="button" role="tab" data-dv-tab="overrides" class="' + (dvSubTab === 'overrides' ? 'on' : '') + '">覆盖记录（' + esc(overrides.length) + '）</button>' +
     '<button type="button" role="tab" data-dv-tab="status" class="' + (dvSubTab === 'status' ? 'on' : '') + '">状态' +
       (statusAlertCount ? ' <span class="tag bad">' + esc(statusAlertCount) + '</span>' : '') + '</button>' +
     '</div>';
@@ -2170,6 +2295,8 @@ function renderDvMain() {
   if (dvSubTab === 'assets') renderDvAssetsTab();
   if (dvSubTab === 'projects') renderDvProjectsTab();
   if (dvSubTab === 'secrets') renderDvSecretsTab();
+  if (dvSubTab === 'landing') renderDvLandingTab();
+  if (dvSubTab === 'overrides') renderDvOverridesTab();
   if (dvSubTab === 'status') renderDvStatusTab();
 }
 
@@ -2201,7 +2328,7 @@ function renderDvAssetsTab() {
   let summaryHTML = '';
   if (issues.length > 0) {
     summaryHTML = '<div class="card"><div class="dv-sec-head"><h3 class="bad">同步异常（' + esc(issues.length) + '）</h3>' +
-      '<button type="button" class="act" id="dvGotoDiagIssues">去状态页筛选异常 →</button></div>' +
+      '<button type="button" class="act" id="dvGotoDiagIssues">去落盘明细筛选异常 →</button></div>' +
       '<table><thead><tr><th>Bundle / 条目</th><th>类型</th><th>状态</th><th>原因</th><th></th></tr></thead><tbody>' +
       issues.slice(0, 20).map((it) =>
         '<tr><td><div class="mono">' + esc(it.bundle || '—') + '</div>' +
@@ -2258,15 +2385,15 @@ function renderDvAssetsTab() {
   const gotoIssues = $('dvGotoDiagIssues');
   if (gotoIssues) gotoIssues.addEventListener('click', () => {
     dvItemFilter = 'issues';
-    dvDiagOpen = true;
-    dvSubTab = 'status';
+    dvItemPlane = 'all';
+    dvSubTab = 'landing';
     renderDvMain();
   });
   const gotoAll = $('dvGotoDiagAll');
   if (gotoAll) gotoAll.addEventListener('click', () => {
     dvItemFilter = 'all';
-    dvDiagOpen = true;
-    dvSubTab = 'status';
+    dvItemPlane = 'all';
+    dvSubTab = 'landing';
     renderDvMain();
   });
   const editUserBtn = $('dvEditUserSubsBtn');
@@ -2274,7 +2401,7 @@ function renderDvAssetsTab() {
   $('dvNewBundleBtn').addEventListener('click', () => dvNewBundle());
   body.querySelectorAll('[data-dv-open-bundle]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      dvOpenBundle(btn.dataset.dvOpenBundle, btn.dataset.dvOpenTab || 'assets', btn.dataset.dvOpenView || 'edit');
+      dvOpenBundle(btn.dataset.dvOpenBundle, btn.dataset.dvOpenTab || 'assets', btn.dataset.dvOpenView || 'edit', btn.dataset.dvOpenFile || '');
     });
   });
 }
@@ -2367,18 +2494,20 @@ function renderDvProjectsTab() {
   });
 }
 
-async function dvOpenBundle(name, returnTab, viewTab) {
+async function dvOpenBundle(name, returnTab, viewTab, filePath) {
   const backTab = returnTab || (dvBundleView && dvBundleView.returnTab) || dvSubTab || 'assets';
   const vTab = viewTab || (dvBundleView && dvBundleView.bundle === name ? dvBundleView.viewTab : 'edit');
   try {
     const a = await api('read_asset', { bundle: name });
-    const prevPath = dvBundleView && dvBundleView.bundle === name ? dvBundleView.selectedPath : '';
-    let selectedPath = prevPath;
-    const hasPrev = prevPath === 'manifest.yaml' ? !!a.manifest : (a.files || []).some((f) => f.path === prevPath);
-    if (!hasPrev) {
-      if ((a.files || []).length) selectedPath = a.files[0].path;
+    const hasFile = (p) => p === 'manifest.yaml' ? !!a.manifest : (a.files || []).some((f) => f.path === p);
+    let selectedPath = '';
+    if (filePath && hasFile(filePath)) {
+      selectedPath = filePath;
+    } else {
+      const prevPath = dvBundleView && dvBundleView.bundle === name ? dvBundleView.selectedPath : '';
+      if (prevPath && hasFile(prevPath)) selectedPath = prevPath;
+      else if ((a.files || []).length) selectedPath = a.files[0].path;
       else if (a.manifest) selectedPath = 'manifest.yaml';
-      else selectedPath = '';
     }
     dvBundleView = {
       bundle: name,
@@ -2417,7 +2546,15 @@ function renderDvBundlePage() {
   const a = bv.asset;
   const name = bv.bundle;
   const isMirror = !!a.mirror;
-  const backLabel = bv.returnTab === 'projects' ? '← 返回项目' : '← 返回资产与订阅';
+  const backLabels = {
+    assets: '← 返回资产与订阅',
+    projects: '← 返回项目',
+    secrets: '← 返回密钥',
+    landing: '← 返回落盘明细',
+    overrides: '← 返回覆盖记录',
+    status: '← 返回状态'
+  };
+  const backLabel = backLabels[bv.returnTab] || '← 返回';
   const fileCount = (a.files || []).length + (a.manifest ? 1 : 0);
   const bSecs = dvBundleSecrets(name);
   const bItems = (dvDetail.items || []).filter((it) => it.bundle === name);
@@ -2536,29 +2673,54 @@ function renderDvBundlePage() {
         if (act === 'edit') dvEditSecret(sname, notes);
       });
     });
+    host.querySelectorAll('[data-bv-jump-file]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const targetFile = btn.dataset.bvJumpFile;
+        if (!targetFile) return;
+        bv.selectedPath = targetFile;
+        bv.viewTab = 'edit';
+        bv.dirty = false;
+        renderDvBundlePage();
+      });
+    });
+    host.querySelectorAll('[data-dv-open-bundle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        dvOpenBundle(btn.dataset.dvOpenBundle, bv.returnTab, btn.dataset.dvOpenView || 'edit', btn.dataset.dvOpenFile || '');
+      });
+    });
   }
 }
 
 function renderDvBundleSecretsHTML(bundleName, bSecs) {
   let html = '<div class="card"><div class="dv-sec-head"><h3>' + esc(bundleName) + ' 引用的密钥（' + esc(bSecs.length) + '）</h3></div>' +
-    '<p class="sub" style="margin:0 0 12px">引用关系由文件正文中的密钥占位符自动扫描生成。增删引用请编辑文件正文；下方可直接创建、查看（填理由记入审计）或更新这些密钥的值。</p>';
+    '<p class="sub" style="margin:0 0 12px">引用关系由文件正文中的密钥占位符自动扫描生成。点击文件名可直接跳转编辑；下方也可创建、查看（填理由记入审计）或更新密钥值。</p>';
   if (!bSecs.length) {
     html += empty('该 bundle 当前没有引用任何密钥。');
   } else {
-    html += '<table><thead><tr><th>名称</th><th>状态</th><th>引用文件</th><th>说明</th><th></th></tr></thead><tbody>';
+    html += '<table><thead><tr><th>名称</th><th>状态</th><th>引用文件（点击编辑）</th><th>说明</th><th></th></tr></thead><tbody>';
     for (const s of bSecs) {
       let badge = '';
       if (s.missing) badge = '<span class="tag bad">缺失</span>';
       else if (s.needs_rotation) badge = '<span class="tag bad">待轮换</span>';
       else if (s.delivered) badge = '<span class="tag ok">已下发</span>';
       else badge = '<span class="tag warn">未下发</span>';
-      const filesText = (s.bundle_items || []).join('、');
+      const fileItems = (s.bundle_items || []).map((fp) =>
+        '<div class="dv-ref-item"><button type="button" class="dv-linkbtn mono" data-bv-jump-file="' + esc(fp) + '">' + esc(fp) + '</button></div>'
+      ).join('');
+      const otherRefs = s.other_refs || [];
+      const otherHTML = otherRefs.length
+        ? '<div class="dv-note">其他 bundle：' + otherRefs.map((r) =>
+          '<button type="button" class="dv-linkbtn mono" data-dv-open-bundle="' + esc(r.bundle) +
+          '" data-dv-open-view="edit" data-dv-open-file="' + esc(r.item || '') + '">' +
+          esc(r.bundle + (r.item ? '/' + r.item : '')) + '</button>'
+        ).join('、') + '</div>'
+        : '';
       const ops = s.missing
         ? '<button type="button" class="pri" data-dv-sec-act="create" data-sec="' + esc(s.name) + '">创建</button>'
         : '<button type="button" class="act" data-dv-sec-act="reveal" data-sec="' + esc(s.name) + '">查看</button> ' +
           '<button type="button" class="act" data-dv-sec-act="edit" data-sec="' + esc(s.name) + '" data-notes="' + esc(s.notes || '') + '">改值</button>';
       html += '<tr><td class="mono">' + esc(s.name) + '</td><td class="nowrap">' + badge + '</td>' +
-        '<td class="mono">' + esc(filesText || '—') + '</td>' +
+        '<td><div class="dv-ref-list">' + (fileItems || '—') + '</div>' + otherHTML + '</td>' +
         '<td>' + esc(s.notes || '—') + '</td>' +
         '<td class="nowrap">' + ops + '</td></tr>';
     }
@@ -2600,50 +2762,228 @@ function renderDvBundleLandingHTML(bItems) {
   }).join('');
 }
 
-function renderDvSecretsTab() {
-  const d = dvDetail;
-  const list = d.secrets || [];
-  const used = list.filter((x) => x.used_by_device || x.missing);
-  const others = list.filter((x) => !x.used_by_device && !x.missing);
-  const body = $('dvTabBody');
+function dvSecretStatusBadge(s) {
+  if (s.missing) return '<span class="tag bad">缺失</span>';
+  if (s.needs_rotation) return '<span class="tag bad">待轮换</span>';
+  if (s.delivered) return '<span class="tag ok">已下发</span>';
+  return '<span class="tag warn">未下发</span>';
+}
 
-  const tableFor = (rows) => {
-    let h = '<table><thead><tr><th>名称</th><th>状态</th><th>说明</th><th>引用</th><th></th></tr></thead><tbody>';
-    for (const s of rows) {
-      let badge = '';
-      if (s.missing) badge = '<span class="tag bad">缺失</span>';
-      else if (s.needs_rotation) badge = '<span class="tag bad">待轮换</span>';
-      else if (s.delivered) badge = '<span class="tag ok">已下发</span>';
-      else badge = '<span class="tag warn">未下发</span>';
-      const refs = (s.device_refs && s.device_refs.length ? s.device_refs : (s.all_refs || []))
-        .map((r) => r.bundle + '/' + r.item).join('、');
-      let ops = '';
-      if (s.missing) {
-        ops = '<button type="button" class="pri" data-dv-sec-act="create" data-sec="' + esc(s.name) + '">创建</button>';
-      } else {
-        ops = '<button type="button" class="act" data-dv-sec-act="reveal" data-sec="' + esc(s.name) + '">查看</button> ' +
-          '<button type="button" class="act" data-dv-sec-act="edit" data-sec="' + esc(s.name) + '" data-notes="' + esc(s.notes || '') + '">改值</button> ' +
-          '<button type="button" class="danger" data-dv-sec-act="del" data-sec="' + esc(s.name) + '">删除</button>';
-      }
-      h += '<tr><td class="mono">' + esc(s.name) + '</td><td class="nowrap">' + badge + '</td>' +
-        '<td>' + esc(s.notes || '—') + '</td><td class="mono">' + esc(refs || '—') + '</td>' +
-        '<td class="nowrap">' + ops + '</td></tr>';
-    }
-    return h + '</tbody></table>';
-  };
-
-  let html = '<div class="card"><div class="dv-sec-head"><h3>该设备使用的密钥（' + esc(used.length) + '）</h3>' +
-    '<button type="button" class="pri" id="dvAddSecretBtn">新增密钥</button></div>' +
-    (used.length ? tableFor(used) : empty('这台设备当前订阅的资产没有引用密钥。')) + '</div>';
-  if (others.length) {
-    html += '<div class="card"><details><summary style="cursor:pointer;font-size:13px;color:var(--mut)">仓库中其他密钥（' +
-      esc(others.length) + '）</summary><div style="margin-top:12px">' + tableFor(others) + '</div></details></div>';
+function dvSecretOpsHTML(s) {
+  if (s.missing) {
+    return '<button type="button" class="pri" data-dv-sec-act="create" data-sec="' + esc(s.name) + '">创建</button>';
   }
-  html += '<div id="dvPlainCard"></div>';
-  body.innerHTML = html;
+  return '<button type="button" class="act" data-dv-sec-act="reveal" data-sec="' + esc(s.name) + '">查看</button> ' +
+    '<button type="button" class="act" data-dv-sec-act="edit" data-sec="' + esc(s.name) + '" data-notes="' + esc(s.notes || '') + '">改值</button> ' +
+    '<button type="button" class="danger" data-dv-sec-act="del" data-sec="' + esc(s.name) + '">删除</button>';
+}
 
-  $('dvAddSecretBtn').addEventListener('click', () => dvOpenSecretForm(''));
-  body.querySelectorAll('[data-dv-sec-act]').forEach((btn) => {
+function dvSecretMatchesQuery(s, q, ctx) {
+  if (!q) return true;
+  const parts = [s.name || '', s.notes || ''];
+  for (const r of (s.device_refs || []).concat(s.all_refs || [])) {
+    parts.push(r.bundle || '', r.item || '', (r.bundle || '') + '/' + (r.item || ''));
+    const projs = ctx.projByBundle[r.bundle] || [];
+    for (const pn of projs) parts.push(pn);
+  }
+  return parts.join(' ').toLowerCase().includes(q);
+}
+
+function dvSecretOtherRefs(s) {
+  const devKeys = {};
+  for (const r of (s.device_refs || [])) devKeys[(r.bundle || '') + '\x00' + (r.item || '')] = true;
+  return (s.all_refs || []).filter((r) => !devKeys[(r.bundle || '') + '\x00' + (r.item || '')]);
+}
+
+function renderDvSecretsByKeyHTML(groups, ctx, q) {
+  const { used, otherRef, unused } = groups;
+  const parts = [];
+
+  if (dvSecFilter === 'all' || dvSecFilter === 'used' || dvSecFilter === 'issues') {
+    const title = dvSecFilter === 'issues' ? '异常密钥（缺失 / 待轮换）' : '本设备已引用';
+    let h = '<div class="card"><div class="dv-sec-head"><h3>' + esc(title) + '（' + esc(used.length) + '）</h3></div>';
+    if (!used.length) {
+      h += empty(q ? '没有匹配的本设备密钥。' : (dvSecFilter === 'issues' ? '当前没有异常密钥。' : '这台设备当前订阅的资产没有引用密钥。'));
+    } else {
+      h += '<table><thead><tr><th>名称</th><th>状态</th><th>引用来源（点击跳转）</th><th>说明</th><th></th></tr></thead><tbody>';
+      for (const s of used) {
+        const devRefs = s.device_refs || [];
+        const extraRefs = dvSecretOtherRefs(s);
+        let refHTML = devRefs.length
+          ? '<div class="dv-ref-list">' + devRefs.map((r) => renderDvRefItemHTML(r, ctx, 'secrets', true)).join('') + '</div>'
+          : '<span style="color:var(--mut)">无本设备订阅引用</span>';
+        if (extraRefs.length) {
+          refHTML += '<details class="dv-mini-details"><summary>另有 ' + esc(extraRefs.length) + ' 处未订阅引用</summary>' +
+            '<div class="dv-ref-list">' + extraRefs.map((r) => renderDvRefItemHTML(r, ctx, 'secrets', false)).join('') + '</div></details>';
+        }
+        h += '<tr><td class="mono">' + esc(s.name) + '</td><td class="nowrap">' + dvSecretStatusBadge(s) + '</td>' +
+          '<td>' + refHTML + '</td><td>' + esc(s.notes || '—') + '</td><td class="nowrap">' + dvSecretOpsHTML(s) + '</td></tr>';
+      }
+      h += '</tbody></table>';
+    }
+    h += '</div>';
+    parts.push(h);
+  }
+
+  if ((dvSecFilter === 'all' || dvSecFilter === 'other_ref') && otherRef.length) {
+    const open = (!!q || dvSecFilter === 'other_ref') ? ' open' : '';
+    let h = '<details class="dv-group"' + open + '><summary><span class="dv-group-title">其他 Bundle 引用 · 本设备未订阅' +
+      '<span class="tag">' + esc(otherRef.length) + ' 条</span></span></summary>' +
+      '<div class="dv-group-body"><table><thead><tr><th>名称</th><th>状态</th><th>引用来源（点击跳转）</th><th>说明</th><th></th></tr></thead><tbody>';
+    for (const s of otherRef) {
+      const refHTML = '<div class="dv-ref-list">' + (s.all_refs || []).map((r) => renderDvRefItemHTML(r, ctx, 'secrets', false)).join('') + '</div>';
+      h += '<tr><td class="mono">' + esc(s.name) + '</td><td class="nowrap">' + dvSecretStatusBadge(s) + '</td>' +
+        '<td>' + refHTML + '</td><td>' + esc(s.notes || '—') + '</td><td class="nowrap">' + dvSecretOpsHTML(s) + '</td></tr>';
+    }
+    h += '</tbody></table></div></details>';
+    parts.push(h);
+  } else if (dvSecFilter === 'other_ref') {
+    parts.push('<div class="card">' + empty(q ? '没有匹配的未订阅引用密钥。' : '仓库中没有仅被未订阅 Bundle 引用的密钥。') + '</div>');
+  }
+
+  if ((dvSecFilter === 'all' || dvSecFilter === 'unused') && unused.length) {
+    const open = (!!q || dvSecFilter === 'unused') ? ' open' : '';
+    let h = '<details class="dv-group"' + open + '><summary><span class="dv-group-title">未被任何资产引用' +
+      '<span class="tag">' + esc(unused.length) + ' 条</span></span></summary>' +
+      '<div class="dv-group-body"><table><thead><tr><th>名称</th><th>状态</th><th>说明</th><th></th></tr></thead><tbody>';
+    for (const s of unused) {
+      h += '<tr><td class="mono">' + esc(s.name) + '</td><td class="nowrap"><span class="tag">未引用</span></td>' +
+        '<td>' + esc(s.notes || '—') + '</td><td class="nowrap">' + dvSecretOpsHTML(s) + '</td></tr>';
+    }
+    h += '</tbody></table></div></details>';
+    parts.push(h);
+  } else if (dvSecFilter === 'unused') {
+    parts.push('<div class="card">' + empty(q ? '没有匹配的未引用密钥。' : '仓库中没有未被引用的密钥。') + '</div>');
+  }
+
+  return parts.join('');
+}
+
+function renderDvSecretsByBundleHTML(groups, ctx, q) {
+  const { used, otherRef, unused } = groups;
+  const visible = [];
+  if (dvSecFilter === 'all' || dvSecFilter === 'used' || dvSecFilter === 'issues') {
+    for (const s of used) visible.push({ s: s, isDev: true });
+  }
+  if (dvSecFilter === 'all' || dvSecFilter === 'other_ref') {
+    for (const s of otherRef) visible.push({ s: s, isDev: false });
+  }
+
+  const byBundle = {};
+  for (const entry of visible) {
+    const s = entry.s;
+    const refs = (s.all_refs && s.all_refs.length ? s.all_refs : (s.device_refs || []));
+    const devSet = {};
+    for (const r of (s.device_refs || [])) devSet[r.bundle] = true;
+    const perBundle = {};
+    for (const r of refs) {
+      if (!r.bundle) continue;
+      if (dvSecFilter === 'used' && !devSet[r.bundle]) continue;
+      if (dvSecFilter === 'other_ref' && devSet[r.bundle]) continue;
+      if (!perBundle[r.bundle]) perBundle[r.bundle] = [];
+      if (r.item && !perBundle[r.bundle].includes(r.item)) perBundle[r.bundle].push(r.item);
+    }
+    for (const bn of Object.keys(perBundle)) {
+      if (!byBundle[bn]) {
+        const subGlobal = !!ctx.userSub[bn];
+        const subProjs = ctx.projByBundle[bn] || [];
+        byBundle[bn] = {
+          name: bn,
+          subscribed: subGlobal || subProjs.length > 0,
+          subGlobal: subGlobal,
+          subProjs: subProjs,
+          rows: []
+        };
+      }
+      byBundle[bn].rows.push({ s: s, items: perBundle[bn] });
+    }
+  }
+
+  const names = Object.keys(byBundle).sort((a, b) => {
+    if (byBundle[a].subscribed !== byBundle[b].subscribed) return byBundle[a].subscribed ? -1 : 1;
+    return a.localeCompare(b);
+  });
+
+  const parts = [];
+  for (const bn of names) {
+    const g = byBundle[bn];
+    const missingCount = g.rows.filter((x) => x.s.missing).length;
+    const rotCount = g.rows.filter((x) => x.s.needs_rotation).length;
+    let subTag = '';
+    if (g.subGlobal && g.subProjs.length) subTag = '<span class="tag ok">已订阅 · 全局 / 项目</span>';
+    else if (g.subGlobal) subTag = '<span class="tag ok">已订阅 · 全局</span>';
+    else if (g.subProjs.length) subTag = '<span class="tag ok">已订阅 · 项目: ' + esc(g.subProjs.join('、')) + '</span>';
+    else subTag = '<span class="tag">未订阅</span>';
+
+    const issueTag = missingCount > 0
+      ? ' <span class="tag bad">缺 ' + esc(missingCount) + '</span>'
+      : (rotCount > 0 ? ' <span class="tag bad">待轮换 ' + esc(rotCount) + '</span>' : '');
+    const open = (!!q || missingCount > 0 || rotCount > 0 || (g.subscribed && names.length <= 3) || names.length === 1) ? ' open' : '';
+    const openBtn = dvBundleExists(bn)
+      ? '<button type="button" class="act" data-dv-open-bundle="' + esc(bn) + '" data-dv-open-tab="secrets" data-dv-open-view="secrets">打开 Bundle</button>'
+      : '';
+
+    let rowsHTML = '';
+    for (const r of g.rows) {
+      const filesHTML = r.items.length
+        ? '<div class="dv-ref-list">' + r.items.map((fp) =>
+          '<div class="dv-ref-item"><button type="button" class="dv-linkbtn mono" data-dv-open-bundle="' + esc(bn) +
+          '" data-dv-open-tab="secrets" data-dv-open-view="edit" data-dv-open-file="' + esc(fp) + '">' + esc(fp) + '</button></div>'
+        ).join('') + '</div>'
+        : '—';
+      rowsHTML += '<tr><td class="mono">' + esc(r.s.name) + '</td><td class="nowrap">' + dvSecretStatusBadge(r.s) + '</td>' +
+        '<td>' + filesHTML + '</td><td>' + esc(r.s.notes || '—') + '</td><td class="nowrap">' + dvSecretOpsHTML(r.s) + '</td></tr>';
+    }
+
+    parts.push('<details class="dv-group"' + open + '>' +
+      '<summary><span class="dv-group-title"><span class="mono">' + esc(bn) + '</span>' + subTag +
+      '<span style="color:var(--mut);font-size:12px">' + esc(g.rows.length) + ' 条密钥</span>' + issueTag + '</span>' +
+      openBtn + '</summary>' +
+      '<div class="dv-group-body"><table><thead><tr><th>名称</th><th>状态</th><th>引用文件（点击编辑）</th><th>说明</th><th></th></tr></thead><tbody>' +
+      rowsHTML + '</tbody></table></div></details>');
+  }
+
+  if ((dvSecFilter === 'all' || dvSecFilter === 'unused') && unused.length) {
+    const open = (!!q || dvSecFilter === 'unused') ? ' open' : '';
+    let h = '<details class="dv-group"' + open + '><summary><span class="dv-group-title">未被任何资产引用' +
+      '<span class="tag">' + esc(unused.length) + ' 条</span></span></summary>' +
+      '<div class="dv-group-body"><table><thead><tr><th>名称</th><th>状态</th><th>说明</th><th></th></tr></thead><tbody>';
+    for (const s of unused) {
+      h += '<tr><td class="mono">' + esc(s.name) + '</td><td class="nowrap"><span class="tag">未引用</span></td>' +
+        '<td>' + esc(s.notes || '—') + '</td><td class="nowrap">' + dvSecretOpsHTML(s) + '</td></tr>';
+    }
+    h += '</tbody></table></div></details>';
+    parts.push(h);
+  }
+
+  if (!parts.length) {
+    return '<div class="card">' + empty(q ? '没有匹配的引用关系。' : '当前筛选下没有引用记录。') + '</div>';
+  }
+  return parts.join('');
+}
+
+function renderDvSecretsBodyHTML(d, ctx) {
+  const list = d.secrets || [];
+  const q = (dvSecSearch || '').trim().toLowerCase();
+  const filtered = list.filter((s) => dvSecretMatchesQuery(s, q, ctx));
+  const used = filtered.filter((x) => x.used_by_device || x.missing);
+  const issues = used.filter((x) => x.missing || x.needs_rotation);
+  const otherRef = filtered.filter((x) => !x.used_by_device && !x.missing && (x.all_refs || []).length > 0);
+  const unused = filtered.filter((x) => !x.used_by_device && !x.missing && !(x.all_refs || []).length);
+  const groups = {
+    used: dvSecFilter === 'issues' ? issues : used,
+    otherRef: otherRef,
+    unused: unused
+  };
+  if (dvSecView === 'bundle') {
+    return renderDvSecretsByBundleHTML(groups, ctx, q);
+  }
+  return renderDvSecretsByKeyHTML(groups, ctx, q);
+}
+
+function bindDvSecretsListEvents(container) {
+  if (!container) return;
+  container.querySelectorAll('[data-dv-sec-act]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const act = btn.dataset.dvSecAct;
       const name = btn.dataset.sec;
@@ -2654,20 +2994,108 @@ function renderDvSecretsTab() {
       if (act === 'del') dvDeleteSecret(name);
     });
   });
+  container.querySelectorAll('[data-dv-open-bundle]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dvOpenBundle(btn.dataset.dvOpenBundle, btn.dataset.dvOpenTab || 'secrets', btn.dataset.dvOpenView || 'edit', btn.dataset.dvOpenFile || '');
+    });
+  });
+}
+
+function renderDvSecretsTab() {
+  const d = dvDetail;
+  const list = d.secrets || [];
+  const ctx = dvSecretRefContext(d);
+  const usedCount = list.filter((x) => x.used_by_device || x.missing).length;
+  const issueCount = list.filter((x) => (x.used_by_device || x.missing) && (x.missing || x.needs_rotation)).length;
+  const otherRefCount = list.filter((x) => !x.used_by_device && !x.missing && (x.all_refs || []).length > 0).length;
+  const unusedCount = list.filter((x) => !x.used_by_device && !x.missing && !(x.all_refs || []).length).length;
+  const body = $('dvTabBody');
+
+  if (dvSecFilter === 'issues' && issueCount === 0) dvSecFilter = 'all';
+
+  const filtersHTML =
+    '<button type="button" class="act' + (dvSecFilter === 'all' ? ' on' : '') + '" data-dv-sec-flt="all">全部（' + esc(list.length) + '）</button>' +
+    '<button type="button" class="act' + (dvSecFilter === 'used' ? ' on' : '') + '" data-dv-sec-flt="used">本设备使用（' + esc(usedCount) + '）</button>' +
+    (issueCount ? '<button type="button" class="act' + (dvSecFilter === 'issues' ? ' on' : '') + '" data-dv-sec-flt="issues">异常（' + esc(issueCount) + '）</button>' : '') +
+    '<button type="button" class="act' + (dvSecFilter === 'other_ref' ? ' on' : '') + '" data-dv-sec-flt="other_ref">未订阅引用（' + esc(otherRefCount) + '）</button>' +
+    '<button type="button" class="act' + (dvSecFilter === 'unused' ? ' on' : '') + '" data-dv-sec-flt="unused">未引用（' + esc(unusedCount) + '）</button>';
+
+  const viewHTML = '<div class="dv-seg" role="group" aria-label="视图切换">' +
+    '<button type="button" class="' + (dvSecView === 'secret' ? 'on' : '') + '" data-dv-sec-view="secret">按密钥</button>' +
+    '<button type="button" class="' + (dvSecView === 'bundle' ? 'on' : '') + '" data-dv-sec-view="bundle">按引用 Bundle</button>' +
+    '</div>';
+
+  const topHTML = '<div class="card">' +
+    '<div class="dv-sec-head"><h3>密钥引用与下发</h3>' +
+    '<button type="button" class="pri" id="dvAddSecretBtn">新增密钥</button></div>' +
+    '<p class="sub" style="margin:0 0 12px">密钥按资产正文中的 {{secret:名称}} 占位符按需下发；点击任意引用可直接跳转对应 Bundle 文件。</p>' +
+    '<div class="toolbar" style="margin-bottom:0">' +
+    '<div class="dv-filters">' + filtersHTML + '</div>' +
+    viewHTML +
+    '<input id="dvSecSearch" class="dv-search" type="search" placeholder="搜索密钥名、说明、引用 Bundle 或文件路径" value="' + esc(dvSecSearch) + '">' +
+    '</div></div>';
+
+  body.innerHTML = topHTML + '<div id="dvSecList">' + renderDvSecretsBodyHTML(d, ctx) + '</div><div id="dvPlainCard"></div>';
+
+  $('dvAddSecretBtn').addEventListener('click', () => dvOpenSecretForm(''));
+  body.querySelectorAll('[data-dv-sec-flt]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      dvSecFilter = btn.dataset.dvSecFlt;
+      renderDvSecretsTab();
+    });
+  });
+  body.querySelectorAll('[data-dv-sec-view]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      dvSecView = btn.dataset.dvSecView;
+      renderDvSecretsTab();
+    });
+  });
+  bindDvSearch('dvSecSearch', (q) => {
+    dvSecSearch = q;
+    const listBox = $('dvSecList');
+    if (listBox) {
+      listBox.innerHTML = renderDvSecretsBodyHTML(d, ctx);
+      bindDvSecretsListEvents(listBox);
+    }
+  });
+  bindDvSecretsListEvents($('dvSecList'));
+}
+
+function dvItemCategoryMatch(it, filter) {
+  if (filter === 'all') return true;
+  if (filter === 'issues') return it.status !== 'landed';
+  if (filter === 'cred') return it.kind === 'file' || it.kind === 'env' || !!it.secret || it.status === 'too_old';
+  if (filter === 'mcp') return it.kind === 'mcp';
+  if (filter === 'skill') return it.kind === 'skill';
+  if (filter === 'rule') return it.kind === 'rule';
+  return true;
+}
+
+function renderDvItemTableHTML(rows) {
+  return '<table><thead><tr><th>文件</th><th>类型</th><th>落点</th><th>状态</th><th>说明 / 时间</th></tr></thead><tbody>' +
+    rows.map((it) => {
+      const paths = (it.paths || []).map((p) => '<span class="pathline">' + esc(p) + '</span>').join('');
+      return '<tr><td class="mono">' + esc(it.path || it.id) + '</td>' +
+        '<td class="nowrap">' + esc(it.kind || '—') + (it.secret ? ' <span class="tag warn">含密钥</span>' : '') + '</td>' +
+        '<td class="mono paths">' + (paths || '—') + '</td>' +
+        '<td class="nowrap">' + dvStatusTag(it.status) + '</td>' +
+        '<td>' + esc(it.reason || (it.applied_at ? when(it.applied_at) : '—')) + '</td></tr>';
+    }).join('') + '</tbody></table>';
 }
 
 function renderDvDiagListHTML(items) {
   const q = (dvItemSearch || '').trim().toLowerCase();
   const filtered = items.filter((it) => {
-    if (dvItemFilter === 'issues' && it.status === 'landed') return false;
-    if (dvItemFilter === 'user' && it.plane !== 'user') return false;
-    if (dvItemFilter === 'project' && it.plane !== 'project') return false;
+    if (!dvItemCategoryMatch(it, dvItemFilter)) return false;
+    if (dvItemPlane !== 'all' && it.plane !== dvItemPlane) return false;
     if (!q) return true;
     const hay = [it.bundle, it.path, it.name, it.id, it.kind, it.reason, (it.paths || []).join(' ')].join(' ').toLowerCase();
     return hay.includes(q);
   });
   if (!filtered.length) {
-    return empty(items.length ? '当前筛选或搜索下没有匹配条目。' : '当前没有渲染到该设备的资产条目。');
+    return '<div class="card">' + empty(items.length ? '当前筛选或搜索下没有匹配条目。' : '当前没有渲染到该设备的资产条目。') + '</div>';
   }
   const groups = {};
   for (const it of filtered) {
@@ -2677,55 +3105,310 @@ function renderDvDiagListHTML(items) {
   }
   const names = Object.keys(groups).sort();
   const autoOpen = !!q || dvItemFilter === 'issues' || names.length === 1;
+  const kindOrder = ['file', 'env', 'mcp', 'rule', 'skill', ''];
+
   return names.map((bn) => {
     const list = groups[bn];
     const st = dvItemStats(list);
+    const hasUser = list.some((it) => it.plane === 'user');
+    const hasProj = list.some((it) => it.plane === 'project');
+    const planeTag = hasUser && hasProj ? '全局 / 项目' : (hasProj ? '项目' : (hasUser ? '全局' : ''));
     const open = autoOpen || st.issues > 0 ? ' open' : '';
-    const rows = list.map((it) => {
-      const paths = (it.paths || []).map((p) => '<span class="pathline">' + esc(p) + '</span>').join('');
-      return '<tr><td class="mono">' + esc(it.path || it.id) + '</td>' +
-        '<td class="nowrap">' + esc(it.kind || '—') + (it.secret ? ' <span class="tag warn">含密钥</span>' : '') + '</td>' +
-        '<td class="mono paths">' + (paths || '—') + '</td>' +
-        '<td class="nowrap">' + dvStatusTag(it.status) + '</td>' +
-        '<td>' + esc(it.reason || (it.applied_at ? when(it.applied_at) : '—')) + '</td></tr>';
+    const openBtn = dvBundleExists(bn)
+      ? '<button type="button" class="act" data-dv-open-bundle="' + esc(bn) + '" data-dv-open-tab="landing" data-dv-open-view="landing">打开 Bundle</button>'
+      : '';
+
+    const byKind = {};
+    for (const it of list) {
+      const k = kindOrder.includes(it.kind || '') ? (it.kind || '') : '';
+      if (!byKind[k]) byKind[k] = [];
+      byKind[k].push(it);
+    }
+    const presentKinds = kindOrder.filter((k) => byKind[k] && byKind[k].length);
+    let innerHTML = '';
+    if (presentKinds.length === 1 && list.length <= 6) {
+      innerHTML = renderDvItemTableHTML(list);
+    } else {
+      innerHTML = presentKinds.map((k) => {
+        const kList = byKind[k];
+        const kSt = dvItemStats(kList);
+        if (k === 'skill' && kList.length > 6) {
+          const bySkill = {};
+          for (const it of kList) {
+            const sk = it.name || '（未命名）';
+            if (!bySkill[sk]) bySkill[sk] = [];
+            bySkill[sk].push(it);
+          }
+          const skNames = Object.keys(bySkill).sort();
+          if (skNames.length >= 2) {
+            return skNames.map((sk) => {
+              const sList = bySkill[sk];
+              const sSt = dvItemStats(sList);
+              const sOpen = (!!q || sSt.issues > 0) ? ' open' : '';
+              return '<details class="dv-subgroup"' + sOpen + '>' +
+                '<summary><span>Skill · <span class="mono">' + esc(sk) + '</span>（' + esc(sList.length) + ' 个文件）</span>' +
+                dvStatsBadge(sSt) + '</summary>' +
+                '<div class="dv-subgroup-body">' + renderDvItemTableHTML(sList) + '</div></details>';
+            }).join('');
+          }
+        }
+        const kOpen = (!!q || kSt.issues > 0 || presentKinds.length === 1) ? ' open' : '';
+        return '<details class="dv-subgroup"' + kOpen + '>' +
+          '<summary><span>' + esc(dvKindLabel(k)) + '（' + esc(kList.length) + '）</span>' +
+          dvStatsBadge(kSt) + '</summary>' +
+          '<div class="dv-subgroup-body">' + renderDvItemTableHTML(kList) + '</div></details>';
+      }).join('');
+    }
+
+    return '<details class="dv-group"' + open + '>' +
+      '<summary><span class="dv-group-title"><span class="mono">' + esc(bn) + '</span>' +
+      (planeTag ? '<span class="tag">' + esc(planeTag) + '</span>' : '') +
+      '<span style="color:var(--mut);font-size:12px">' + esc(list.length) + ' 个文件</span></span>' +
+      '<span style="display:flex;align-items:center;gap:8px">' + dvStatsBadge(st) + openBtn + '</span></summary>' +
+      '<div class="dv-group-body">' + innerHTML + '</div></details>';
+  }).join('');
+}
+
+function renderDvLandingTab() {
+  const d = dvDetail;
+  const items = d.items || [];
+  const body = $('dvTabBody');
+  const st = dvItemStats(items);
+  const issuesCount = items.filter((it) => dvItemCategoryMatch(it, 'issues')).length;
+  const credCount = items.filter((it) => dvItemCategoryMatch(it, 'cred')).length;
+  const mcpCount = items.filter((it) => dvItemCategoryMatch(it, 'mcp')).length;
+  const skillCount = items.filter((it) => dvItemCategoryMatch(it, 'skill')).length;
+  const ruleCount = items.filter((it) => dvItemCategoryMatch(it, 'rule')).length;
+
+  const summaryHTML = '<div class="dv-stat-bar">' +
+    '<span>' + dvStatsBadge(st, '暂无落盘文件') +
+    ' · 凭据/环境 <strong>' + esc(credCount) + '</strong>' +
+    ' · MCP <strong>' + esc(mcpCount) + '</strong>' +
+    ' · Skill <strong>' + esc(skillCount) + '</strong>' +
+    ' · Rule <strong>' + esc(ruleCount) + '</strong></span>' +
+    '</div>';
+
+  const filtersHTML =
+    '<button type="button" class="act' + (dvItemFilter === 'all' ? ' on' : '') + '" data-dv-flt="all">全部（' + esc(items.length) + '）</button>' +
+    '<button type="button" class="act' + (dvItemFilter === 'issues' ? ' on' : '') + '" data-dv-flt="issues">异常与待处理（' + esc(issuesCount) + '）</button>' +
+    '<button type="button" class="act' + (dvItemFilter === 'cred' ? ' on' : '') + '" data-dv-flt="cred">凭据与环境（' + esc(credCount) + '）</button>' +
+    '<button type="button" class="act' + (dvItemFilter === 'mcp' ? ' on' : '') + '" data-dv-flt="mcp">MCP（' + esc(mcpCount) + '）</button>' +
+    '<button type="button" class="act' + (dvItemFilter === 'skill' ? ' on' : '') + '" data-dv-flt="skill">Skill（' + esc(skillCount) + '）</button>' +
+    '<button type="button" class="act' + (dvItemFilter === 'rule' ? ' on' : '') + '" data-dv-flt="rule">Rule（' + esc(ruleCount) + '）</button>';
+
+  const planeHTML = '<select id="dvDiagPlane" class="dv-select" aria-label="按平面筛选">' +
+    '<option value="all"' + (dvItemPlane === 'all' ? ' selected' : '') + '>全部平面</option>' +
+    '<option value="user"' + (dvItemPlane === 'user' ? ' selected' : '') + '>用户平面</option>' +
+    '<option value="project"' + (dvItemPlane === 'project' ? ' selected' : '') + '>项目平面</option>' +
+    '</select>';
+
+  const toolbarHTML = '<div class="card"><div class="toolbar" style="margin-bottom:0">' +
+    '<div class="dv-filters">' + filtersHTML + '</div>' +
+    planeHTML +
+    '<input id="dvDiagSearch" class="dv-search" type="search" placeholder="搜索 bundle、文件名、路径或原因" value="' + esc(dvItemSearch) + '">' +
+    '</div></div>';
+
+  body.innerHTML = summaryHTML + toolbarHTML + '<div id="dvDiagList">' + renderDvDiagListHTML(items) + '</div>';
+
+  const bindDiagLinks = (container) => {
+    if (!container) return;
+    container.querySelectorAll('[data-dv-open-bundle]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        dvOpenBundle(btn.dataset.dvOpenBundle, btn.dataset.dvOpenTab || 'landing', btn.dataset.dvOpenView || 'landing', btn.dataset.dvOpenFile || '');
+      });
+    });
+  };
+  bindDiagLinks($('dvDiagList'));
+
+  body.querySelectorAll('[data-dv-flt]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      dvItemFilter = btn.dataset.dvFlt;
+      renderDvLandingTab();
+    });
+  });
+  const planeSel = $('dvDiagPlane');
+  if (planeSel) {
+    planeSel.addEventListener('change', () => {
+      dvItemPlane = planeSel.value || 'all';
+      const list = $('dvDiagList');
+      if (list) {
+        list.innerHTML = renderDvDiagListHTML(items);
+        bindDiagLinks(list);
+      }
+    });
+  }
+  bindDvSearch('dvDiagSearch', (q) => {
+    dvItemSearch = q;
+    const list = $('dvDiagList');
+    if (list) {
+      list.innerHTML = renderDvDiagListHTML(items);
+      bindDiagLinks(list);
+    }
+  });
+}
+
+function renderDvOverridesListHTML(ovs) {
+  const q = (dvOvSearch || '').trim().toLowerCase();
+  const rangeMsMap = { '24h': 86400000, '7d': 7 * 86400000, '30d': 30 * 86400000 };
+  const cutoff = rangeMsMap[dvOvRange] ? (Date.now() - rangeMsMap[dvOvRange]) : 0;
+
+  const filtered = ovs.filter((x) => {
+    if (cutoff) {
+      const ts = Date.parse(x.detected_at || '');
+      if (isNaN(ts) || ts < cutoff) return false;
+    }
+    if (!q) return true;
+    const parsed = dvParseAssetID(x.id);
+    const hay = [parsed.bundle, parsed.item, x.id, (x.paths || []).join(' ')].join(' ').toLowerCase();
+    return hay.includes(q);
+  });
+  if (!filtered.length) {
+    return '<div class="card">' + empty(ovs.length ? '当前时间范围或搜索下没有覆盖记录。' : '这台设备没有本地改动覆盖记录。') + '</div>';
+  }
+
+  const byBundle = {};
+  const uniqueEntries = {};
+  for (const x of filtered) {
+    uniqueEntries[x.id] = true;
+    const parsed = dvParseAssetID(x.id);
+    const bn = parsed.bundle || '（其他）';
+    if (!byBundle[bn]) {
+      byBundle[bn] = { name: bn, total: 0, latestAt: '', latestTs: 0, entries: {} };
+    }
+    const bg = byBundle[bn];
+    bg.total++;
+    const ts = Date.parse(x.detected_at || '') || 0;
+    if (ts >= bg.latestTs) {
+      bg.latestTs = ts;
+      bg.latestAt = x.detected_at || '';
+    }
+    if (!bg.entries[x.id]) {
+      bg.entries[x.id] = { id: x.id, item: parsed.item || x.id, list: [] };
+    }
+    bg.entries[x.id].list.push(x);
+  }
+
+  const names = Object.keys(byBundle).sort((a, b) => byBundle[b].latestTs - byBundle[a].latestTs);
+  const metaHTML = '<p class="dv-note" style="margin:0 0 10px">当前匹配 <strong>' + esc(filtered.length) + '</strong> 条记录 · 涉及 <strong>' +
+    esc(Object.keys(uniqueEntries).length) + '</strong> 个条目 · <strong>' + esc(names.length) + '</strong> 个 Bundle</p>';
+
+  const groupsHTML = names.map((bn) => {
+    const bg = byBundle[bn];
+    const entryKeys = Object.keys(bg.entries).sort((a, b) => {
+      const ta = Date.parse(bg.entries[a].list[0].detected_at || '') || 0;
+      const tb = Date.parse(bg.entries[b].list[0].detected_at || '') || 0;
+      return tb - ta;
+    });
+    const open = (!!q || names.length === 1) ? ' open' : '';
+    const openBtn = dvBundleExists(bn)
+      ? '<button type="button" class="act" data-dv-open-bundle="' + esc(bn) + '" data-dv-open-tab="overrides" data-dv-open-view="edit">打开 Bundle</button>'
+      : '';
+    const rowsHTML = entryKeys.map((ek) => {
+      const eg = bg.entries[ek];
+      const latest = eg.list[0];
+      const count = eg.list.length;
+      const latestPaths = (latest.paths || []).map((p) => '<span class="pathline">' + esc(p) + '</span>').join('');
+      let entryHTML = dvBundleExists(bn) && eg.item
+        ? '<button type="button" class="dv-linkbtn mono" data-dv-open-bundle="' + esc(bn) +
+          '" data-dv-open-tab="overrides" data-dv-open-view="edit" data-dv-open-file="' + esc(eg.item) + '">' + esc(eg.item) + '</button>'
+        : '<span class="mono">' + esc(eg.item) + '</span>';
+      if (count > 1) {
+        entryHTML += '<details class="dv-mini-details"><summary>展开全部 ' + esc(count) + ' 次记录</summary>' +
+          eg.list.map((occ) => '<div class="dv-ref-item"><span class="nowrap">' + esc(when(occ.detected_at)) +
+            '</span><span class="mono paths">' + esc((occ.paths || []).join(', ')) + '</span></div>').join('') +
+          '</details>';
+      }
+      return '<tr><td>' + entryHTML + '</td>' +
+        '<td class="nowrap"><span class="tag' + (count >= 5 ? ' warn' : '') + '">×' + esc(count) + '</span></td>' +
+        '<td class="mono paths">' + (latestPaths || '—') + '</td>' +
+        '<td class="nowrap">' + esc(when(latest.detected_at)) + '</td></tr>';
     }).join('');
     return '<details class="dv-group"' + open + '>' +
       '<summary><span class="dv-group-title"><span class="mono">' + esc(bn) + '</span>' +
-      '<span style="color:var(--mut);font-size:12px">' + esc(list.length) + ' 个文件</span></span>' +
-      dvStatsBadge(st) + '</summary>' +
-      '<div class="dv-group-body"><table><thead><tr><th>文件</th><th>类型</th><th>落点</th><th>状态</th><th>说明 / 时间</th></tr></thead><tbody>' +
-      rows + '</tbody></table></div></details>';
+      '<span class="tag">' + esc(bg.total) + ' 次</span>' +
+      '<span style="color:var(--mut);font-size:12px">' + esc(entryKeys.length) + ' 个条目 · 最近 ' + esc(when(bg.latestAt)) + '</span></span>' +
+      openBtn + '</summary>' +
+      '<div class="dv-group-body"><table><thead><tr><th>条目</th><th class="nowrap">次数</th><th>最近落点</th><th class="nowrap">最近发现</th></tr></thead><tbody>' +
+      rowsHTML + '</tbody></table></div></details>';
   }).join('');
+
+  return metaHTML + groupsHTML;
+}
+
+function renderDvOverridesTab() {
+  const ovs = (dvDetail && dvDetail.overrides) || [];
+  const body = $('dvTabBody');
+
+  const rangesHTML =
+    '<button type="button" class="act' + (dvOvRange === 'all' ? ' on' : '') + '" data-dv-ov-range="all">全部</button>' +
+    '<button type="button" class="act' + (dvOvRange === '24h' ? ' on' : '') + '" data-dv-ov-range="24h">近 24 小时</button>' +
+    '<button type="button" class="act' + (dvOvRange === '7d' ? ' on' : '') + '" data-dv-ov-range="7d">近 7 天</button>' +
+    '<button type="button" class="act' + (dvOvRange === '30d' ? ' on' : '') + '" data-dv-ov-range="30d">近 30 天</button>';
+
+  body.innerHTML = '<div class="card"><div class="dv-sec-head"><h3>本地改动覆盖记录（' + esc(ovs.length) + '）</h3></div>' +
+    '<p class="sub" style="margin:0 0 12px">本机托管文件被手动修改后，代理会自动覆盖回云端基线并记录于此（云端每台设备最多保留最近 200 条）。</p>' +
+    '<div class="toolbar" style="margin-bottom:0">' +
+    '<div class="dv-filters">' + rangesHTML + '</div>' +
+    '<input id="dvOvSearch" class="dv-search" type="search" placeholder="搜索 bundle、条目路径或落点" value="' + esc(dvOvSearch) + '">' +
+    '</div></div>' +
+    '<div id="dvOvList">' + renderDvOverridesListHTML(ovs) + '</div>';
+
+  const bindOvLinks = (container) => {
+    if (!container) return;
+    container.querySelectorAll('[data-dv-open-bundle]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        dvOpenBundle(btn.dataset.dvOpenBundle, btn.dataset.dvOpenTab || 'overrides', btn.dataset.dvOpenView || 'edit', btn.dataset.dvOpenFile || '');
+      });
+    });
+  };
+  bindOvLinks($('dvOvList'));
+
+  body.querySelectorAll('[data-dv-ov-range]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      dvOvRange = btn.dataset.dvOvRange;
+      renderDvOverridesTab();
+    });
+  });
+  bindDvSearch('dvOvSearch', (q) => {
+    dvOvSearch = q;
+    const list = $('dvOvList');
+    if (list) {
+      list.innerHTML = renderDvOverridesListHTML(ovs);
+      bindOvLinks(list);
+    }
+  });
 }
 
 function renderDvStatusTab() {
   const d = dvDetail;
   const dev = d.device;
   const isLocal = dvLocalID && dev.id === dvLocalID;
-  const reqVer = d.required_version || '';
-  const aligned = dev.reported_version && reqVer ? dev.reported_version === reqVer : null;
-  const kindText = dev.kind === 'mine' ? '我的设备' : '只接收设备';
-  const alignText = aligned === null ? '—' : (aligned ? '已对齐' : '需更新（要求 ' + reqVer + '）');
-  const alignCls = aligned === true ? 'ok' : (aligned === false ? 'bad' : '');
   const body = $('dvTabBody');
 
-  const hosts = d.supported_hosts || [];
-  const disabledSet = {};
-  for (const h of (dev.disabled_hosts || [])) disabledSet[h] = true;
-  const offLabels = hosts.filter((h) => disabledSet[h.name]).map((h) => h.label || h.name);
-  const ideSummary = !hosts.length ? '—' :
-    (offLabels.length ? (hosts.length - offLabels.length) + '/' + hosts.length + '（已关闭：' + offLabels.join('、') + '）' : '全部（' + hosts.length + '/' + hosts.length + '）');
+  let alertsHTML = '';
+  if ((d.render_alerts || []).length) {
+    alertsHTML = '<div class="card"><h3 class="bad">渲染告警（' + esc(d.render_alerts.length) + '）</h3>' +
+      d.render_alerts.map((a) => {
+        const parsed = dvParseAssetID(String(a).split('：')[0]);
+        let bundle = parsed.bundle;
+        if (!bundle && String(a).startsWith('bundle:')) {
+          bundle = String(a).slice(7).split('：')[0];
+        }
+        const btn = dvBundleExists(bundle)
+          ? '<button type="button" class="act" data-dv-open-bundle="' + esc(bundle) + '" data-dv-open-tab="status" data-dv-open-view="edit">查看 Bundle</button>'
+          : '';
+        return '<div class="row"><span class="v bad" style="text-align:left">' + esc(a) + '</span>' + btn + '</div>';
+      }).join('') +
+      '</div>';
+  }
 
-  const info = '<div class="card"><h3>设备运行信息</h3>' +
-    row('设备名称', dev.name || '（未命名）') +
+  const info = '<div class="card"><h3>设备基础信息</h3>' +
     row('设备 ID', dev.id) +
-    row('设备类型', kindText) +
     row('平台', (dev.os || '?') + ' / ' + (dev.arch || '?')) +
-    row('启用 IDE', ideSummary) +
-    row('在线状态', dev.revoked ? '已吊销' : (dev.online ? '在线' : '离线'), dev.revoked ? 'bad' : (dev.online ? 'ok' : 'warn')) +
-    row('代理版本', dev.reported_version || '—') +
-    row('版本对齐', alignText, alignCls) +
-    row('落点差异', dev.drift > 0 ? dev.drift + ' 条' : '0', dev.drift > 0 ? 'warn' : 'ok') +
     row('最近在线', when(dev.last_seen)) +
     row('登记时间', when(dev.registered_at)) +
     row('证书到期', when(dev.cert_not_after)) +
@@ -2748,70 +3431,27 @@ function renderDvStatusTab() {
       '</div>';
   }
 
-  let alertsHTML = '';
-  if ((d.render_alerts || []).length) {
-    alertsHTML = '<div class="card"><h3>渲染告警</h3>' +
-      d.render_alerts.map((a) => '<div class="row"><span class="v bad" style="text-align:left">' + esc(a) + '</span></div>').join('') +
-      '</div>';
-  }
-
-  const credHTML = '<div class="card"><h3>该设备凭据落点（ssh / files / secrets）</h3>' + credSlotsTable([dev]) + '</div>';
-
-  const ovs = d.overrides || [];
-  let ovHTML = '<div class="card"><h3>该设备本地改动覆盖记录</h3>';
-  if (!ovs.length) {
-    ovHTML += empty('这台设备没有本地改动覆盖记录。');
-  } else {
-    ovHTML += '<table><thead><tr><th>条目</th><th>落点</th><th>发现时间</th></tr></thead><tbody>' +
-      ovs.map((x) => {
-        const paths = (x.paths || []).map((p) => '<span class="pathline">' + esc(p) + '</span>').join('');
-        return '<tr><td class="mono">' + esc(x.id) + '</td><td class="mono paths">' + paths + '</td><td class="nowrap">' + esc(when(x.detected_at)) + '</td></tr>';
-      }).join('') +
-      '</tbody></table>';
-  }
-  ovHTML += '</div>';
-
   const items = d.items || [];
   const itemStats = dvItemStats(items);
-  const diagHTML = '<div class="card"><details id="dvDiagDetails"' + (dvDiagOpen ? ' open' : '') + '>' +
-    '<summary class="dv-diag-summary"><span>全部落盘明细诊断（按 Bundle 分组，共 ' + esc(items.length) + ' 个文件）</span>' +
-    dvStatsBadge(itemStats) + '</summary>' +
-    '<div style="margin-top:12px">' +
-    '<div class="toolbar">' +
-    '<div class="dv-filters">' +
-    '<button type="button" class="act' + (dvItemFilter === 'all' ? ' on' : '') + '" data-dv-flt="all">全部</button>' +
-    '<button type="button" class="act' + (dvItemFilter === 'issues' ? ' on' : '') + '" data-dv-flt="issues">异常与待处理</button>' +
-    '<button type="button" class="act' + (dvItemFilter === 'user' ? ' on' : '') + '" data-dv-flt="user">用户平面</button>' +
-    '<button type="button" class="act' + (dvItemFilter === 'project' ? ' on' : '') + '" data-dv-flt="project">项目平面</button>' +
-    '</div>' +
-    '<input id="dvDiagSearch" class="dv-search" type="search" placeholder="搜索 bundle、文件名、路径或原因" value="' + esc(dvItemSearch) + '">' +
-    '</div>' +
-    '<div id="dvDiagList">' + renderDvDiagListHTML(items) + '</div>' +
-    '</div></details></div>';
+  const ovCount = (d.overrides || []).length;
+  const linksHTML = '<div class="dv-stat-bar">' +
+    '<span>落盘文件：' + dvStatsBadge(itemStats, '0/0') + ' · 覆盖记录：<strong>' + esc(ovCount) + '</strong> 条</span>' +
+    '<div class="toolbar" style="margin:0">' +
+    '<button type="button" class="act" id="dvStatusGotoLanding">查看落盘明细 →</button>' +
+    '<button type="button" class="act" id="dvStatusGotoOverrides">查看覆盖记录 →</button>' +
+    '</div></div>';
 
-  body.innerHTML = info + localHTML + alertsHTML + credHTML + ovHTML + diagHTML;
+  body.innerHTML = alertsHTML + info + localHTML + linksHTML;
 
-  const diag = $('dvDiagDetails');
-  if (diag) {
-    diag.addEventListener('toggle', () => {
-      dvDiagOpen = diag.open;
-    });
-  }
-  const search = $('dvDiagSearch');
-  if (search) {
-    search.addEventListener('input', () => {
-      dvItemSearch = search.value || '';
-      const list = $('dvDiagList');
-      if (list) list.innerHTML = renderDvDiagListHTML(items);
-    });
-  }
-  body.querySelectorAll('[data-dv-flt]').forEach((btn) => {
+  body.querySelectorAll('[data-dv-open-bundle]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      dvItemFilter = btn.dataset.dvFlt;
-      dvDiagOpen = true;
-      renderDvStatusTab();
+      dvOpenBundle(btn.dataset.dvOpenBundle, btn.dataset.dvOpenTab || 'status', btn.dataset.dvOpenView || 'edit', btn.dataset.dvOpenFile || '');
     });
   });
+  const toLanding = $('dvStatusGotoLanding');
+  if (toLanding) toLanding.addEventListener('click', () => { dvSubTab = 'landing'; renderDvMain(); });
+  const toOv = $('dvStatusGotoOverrides');
+  if (toOv) toOv.addEventListener('click', () => { dvSubTab = 'overrides'; renderDvMain(); });
 }
 
 // ---------- 设备视角写操作（全部经过 confirmDo 二次确认） ----------
