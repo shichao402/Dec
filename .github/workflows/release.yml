@@ -43,8 +43,67 @@ jobs:
   # 交叉编译；job 内只做 Rust 构建，不开服务、不部署，缓存命中后约 2–3 分钟。
   # 需求 7.3 要求下载通道提供 macOS 产物时也必须提供同平台托盘，
   # 两条约束不能同时满足，取舍以「用户能真正用上」为准。
+  tray-check:
+    name: 检查托盘变更
+    runs-on: ubuntu-latest
+    if: ${{ !github.event.deleted }}
+    outputs:
+      need_macos: ${{ steps.check.outputs.need_macos }}
+      macos_donor: ${{ steps.check.outputs.macos_donor }}
+      need_win: ${{ steps.check.outputs.need_win }}
+      win_donor: ${{ steps.check.outputs.win_donor }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: 判定托盘是否需要重编
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          macos_donor=""
+          win_donor=""
+          # 向前扫描最近 20 个已发布的 v* 版本，分别找出最近一个带完整 macOS / Windows 托盘产物的版本。
+          for t in $(git tag --list 'v*' --sort=-v:refname | grep -vx "$tag" | head -n 20); do
+            assets="$(gh release view "$t" --json isDraft,assets \
+              --jq 'select(.isDraft == false) | [.assets[].name] | join(" ")' 2>/dev/null || true)"
+            [ -n "$assets" ] || continue
+            if [ -z "$macos_donor" ] &&
+               printf ' %s ' "$assets" | grep -q ' dec-tray-darwin-arm64 ' &&
+               printf ' %s ' "$assets" | grep -q ' dec-tray-darwin-amd64 '; then
+              macos_donor="$t"
+            fi
+            if [ -z "$win_donor" ] &&
+               printf ' %s ' "$assets" | grep -q ' dec-tray-windows-amd64.exe '; then
+              win_donor="$t"
+            fi
+            [ -n "$macos_donor" ] && [ -n "$win_donor" ] && break
+          done
+
+          need_macos="true"
+          if [ -n "$macos_donor" ] && git diff --quiet "$macos_donor"..HEAD -- tray/; then
+            need_macos="false"
+          fi
+
+          need_win="true"
+          if [ -n "$win_donor" ] && git diff --quiet "$win_donor"..HEAD -- tray/; then
+            need_win="false"
+          fi
+
+          echo "need_macos=$need_macos" >> "$GITHUB_OUTPUT"
+          echo "macos_donor=$macos_donor" >> "$GITHUB_OUTPUT"
+          echo "need_win=$need_win" >> "$GITHUB_OUTPUT"
+          echo "win_donor=$win_donor" >> "$GITHUB_OUTPUT"
+          echo "macOS 托盘: need_build=$need_macos donor=${macos_donor:-无}"
+          echo "Windows 托盘: need_build=$need_win donor=${win_donor:-无}"
+
   tray-macos:
     name: 构建 macOS 托盘
+    needs: tray-check
     runs-on: macos-latest
     # 删除 tag 同样会产生 push 事件（需求 21.7 的另一面）。
     #
@@ -52,7 +111,7 @@ jobs:
     # refs/tags/v1.4.1，下面的 deploy 条件 startsWith(refs/tags/v) 照样成立，
     # 而 environment 的部署策略也只认 v* 前缀，两道闸门都拦不住。
     # 结果是把 2024 年的服务端二进制装到生产机上。
-    if: ${{ !github.event.deleted }}
+    if: ${{ !github.event.deleted && needs.tray-check.outputs.need_macos == 'true' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -113,7 +172,7 @@ jobs:
 
   build:
     name: 构建与发布
-    needs: tray-macos
+    needs: [tray-check, tray-macos]
     # 托盘失败不阻断发布。
     #
     # 2026-10 macOS runner 额度耗尽时，GitHub 连 runner 都不派（runner_id 为 0），
@@ -124,7 +183,7 @@ jobs:
     # 这里只放宽「失败也继续」，不改成 always()：被手动取消时仍应停止整条链。
     #
     # 同时排除删除事件：删除 tag 也会产生 push（见 tray-macos 处的说明）。
-    if: ${{ !cancelled() && !github.event.deleted }}
+    if: ${{ !cancelled() && !github.event.deleted && needs.tray-check.result == 'success' }}
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
@@ -222,15 +281,29 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.meta.outputs.version }}
+          NEED_MACOS: ${{ needs.tray-check.outputs.need_macos }}
+          MACOS_DONOR: ${{ needs.tray-check.outputs.macos_donor }}
         run: |
           set -euo pipefail
           mkdir -p dist
-          # 托盘缺失是允许的降级（见 build job 的 if 注释）：本次发布就不带
-          # macOS 托盘，其余产物照常发布。这里用 || true 而不是让整步失败。
-          if gh release download "$VERSION" --pattern 'dec-tray-darwin-*' --dir dist 2>/dev/null; then
+          if [ "$NEED_MACOS" = "true" ]; then
+            gh release download "$VERSION" --pattern 'dec-tray-darwin-*' --dir dist 2>/dev/null || true
+          fi
+          if [ ! -s dist/dec-tray-darwin-arm64 ] || [ ! -s dist/dec-tray-darwin-amd64 ]; then
+            rm -f dist/dec-tray-darwin-*
+            if [ -n "$MACOS_DONOR" ]; then
+              gh release download "$MACOS_DONOR" --pattern 'dec-tray-darwin-*' --dir dist 2>/dev/null || true
+              if [ "$NEED_MACOS" = "true" ]; then
+                echo "::warning::tray-macos 未成功，已从 $MACOS_DONOR 沿用历史 macOS 托盘产物（新改动未生效，但下载通道保持完整）"
+              else
+                echo "tray/ 无改动，复用 $MACOS_DONOR 的 macOS 托盘产物"
+              fi
+            fi
+          fi
+          if [ -s dist/dec-tray-darwin-arm64 ] && [ -s dist/dec-tray-darwin-amd64 ]; then
             ls -l dist/dec-tray-darwin-*
           else
-            echo "::warning::本次发布没有 macOS 托盘产物（tray-macos job 未成功），继续发布其余产物"
+            echo "::warning::本次发布没有 macOS 托盘产物（构建未成功且无可复用历史产物），继续发布其余产物"
           fi
 
       - name: 交叉编译
@@ -279,6 +352,7 @@ jobs:
       # Windows 版用 mingw 在 Linux 上交叉编译，不需要 Windows runner（需求 21.1）。
       # 只出 amd64：Windows on ARM 能以仿真方式运行 x64 程序，托盘不值得多一条工具链。
       - name: 缓存托盘构建
+        if: ${{ !cancelled() && needs.tray-check.outputs.need_win == 'true' }}
         uses: actions/cache@v4
         with:
           path: |
@@ -288,6 +362,7 @@ jobs:
           key: tray-win-${{ hashFiles('tray/Cargo.lock') }}
 
       - name: 构建 Windows 托盘
+        if: ${{ !cancelled() && needs.tray-check.outputs.need_win == 'true' }}
         # 失败或超时都不阻断发布，理由同 tray-macos job 的 if 注释：
         # 少一个平台的托盘是可接受的降级，服务端发不出去才是全局故障。
         #
@@ -314,11 +389,24 @@ jobs:
           cp tray/target/x86_64-pc-windows-gnu/release/dec-tray.exe dist/dec-tray-windows-amd64.exe
           ls -l dist/dec-tray-*
 
-      - name: 检查 Windows 托盘是否建成
+      - name: 检查或复用 Windows 托盘
         if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEED_WIN: ${{ needs.tray-check.outputs.need_win }}
+          WIN_DONOR: ${{ needs.tray-check.outputs.win_donor }}
         run: |
           set -euo pipefail
-          if ls dist/dec-tray-windows-* >/dev/null 2>&1; then
+          mkdir -p dist
+          if [ ! -s dist/dec-tray-windows-amd64.exe ] && [ -n "$WIN_DONOR" ]; then
+            gh release download "$WIN_DONOR" --pattern 'dec-tray-windows-amd64.exe' --dir dist 2>/dev/null || true
+            if [ "$NEED_WIN" = "true" ]; then
+              echo "::warning::Windows 托盘构建未成功，已从 $WIN_DONOR 沿用历史 Windows 托盘产物"
+            else
+              echo "tray/ 无改动，复用 $WIN_DONOR 的 Windows 托盘产物"
+            fi
+          fi
+          if [ -s dist/dec-tray-windows-amd64.exe ]; then
             ls -l dist/dec-tray-windows-*
           else
             echo "::warning::本次发布没有 Windows 托盘产物，继续发布其余产物"

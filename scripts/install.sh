@@ -279,7 +279,14 @@ main() {
     if download_verified "$BASE_URL/download/dec-tray-$platform" "$INSTALL_DIR/dec-tray" optional; then
       strip_quarantine "$INSTALL_DIR/dec-tray"
     else
-      note "本次没有适合本平台的托盘产物，跳过（代理照常工作）"
+      case "$platform" in
+        darwin-*)
+          warn "本次发布未包含 macOS 托盘产物，状态栏不会显示图标（代理照常工作）；待服务端补齐托盘后重跑安装脚本即可补装"
+          ;;
+        *)
+          note "本次没有适合本平台的托盘产物，跳过（代理照常工作）"
+          ;;
+      esac
     fi
   fi
 

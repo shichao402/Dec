@@ -1328,3 +1328,49 @@ func TestReleaseManifestSignedAndShipped(t *testing.T) {
 		t.Error("签名步骤必须在生成发布清单之后：签的是最终字节")
 	}
 }
+
+// TestReleaseReusesTrayFallback 守住托盘产物复用与失败兜底机制：
+// 避免 tray/ 未改动时重复排队 macOS runner，或在 runner 超时时丢掉托盘产物。
+func TestReleaseReusesTrayFallback(t *testing.T) {
+	root := repoRoot(t)
+	data, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatalf("读 release.yml 失败: %v", err)
+	}
+	var doc struct {
+		Jobs map[string]struct {
+			If string `yaml:"if"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("解析 release.yml 失败: %v", err)
+	}
+
+	trayCheck, ok := doc.Jobs["tray-check"]
+	if !ok {
+		t.Fatal("release.yml 缺少 tray-check job")
+	}
+	if !strings.Contains(trayCheck.If, "!github.event.deleted") {
+		t.Errorf("tray-check 的 if 必须排除删除事件（当前: %q）", trayCheck.If)
+	}
+	if got := doc.Jobs["tray-macos"].If; !strings.Contains(got, "needs.tray-check.outputs.need_macos == 'true'") {
+		t.Errorf("tray-macos 的 if 应按 need_macos 判定（当前: %q）", got)
+	}
+	buildIf := doc.Jobs["build"].If
+	for _, want := range []string{"!cancelled()", "needs.tray-check.result == 'success'"} {
+		if !strings.Contains(buildIf, want) {
+			t.Errorf("build 的 if 缺少 %q（当前: %q）", want, buildIf)
+		}
+	}
+
+	wf := string(data)
+	for _, needle := range []string{
+		`git diff --quiet "$macos_donor"..HEAD -- tray/`,
+		"MACOS_DONOR",
+		"WIN_DONOR",
+	} {
+		if !strings.Contains(wf, needle) {
+			t.Errorf("release.yml 缺少托盘复用/兜底逻辑 %q", needle)
+		}
+	}
+}
