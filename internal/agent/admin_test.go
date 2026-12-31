@@ -553,3 +553,25 @@ func TestAdminDeviceViewTab(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminSubscriptionDeviceSelectsLocalByDefault(t *testing.T) {
+	body := funcBody(t, adminJS, "loadSubscriptionDevices")
+	if body == "" {
+		t.Fatal("找不到函数 loadSubscriptionDevices")
+	}
+	for _, want := range []string{
+		"api('devices')",
+		"readProjectJSON('/api/status')",
+		".catch(() => ({}))",
+		"（本机）",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("loadSubscriptionDevices 缺少 %q", want)
+		}
+	}
+	keepIdx := strings.Index(body, "if (keep && list.some((x) => x.id === keep)) sel.value = keep;")
+	localIdx := strings.Index(body, "else if (localID && list.some((x) => x.id === localID)) sel.value = localID;")
+	if keepIdx < 0 || localIdx < 0 || localIdx <= keepIdx {
+		t.Fatalf("loadSubscriptionDevices 应先保留用户选择 keep，再回退选中本机 localID")
+	}
+}

@@ -1048,18 +1048,20 @@ function renderProjectCards(local, cloud, deviceID, errors) {
 // loadSubscriptionDevices 填设备下拉，并显示选中设备的订阅。
 async function loadSubscriptionDevices() {
   try {
-    const d = await api('devices');
+    const [d, s] = await Promise.all([api('devices'), readProjectJSON('/api/status').catch(() => ({}))]);
     const list = (d.devices || []).filter((x) => !x.revoked);
+    const localID = (s && s.device_id) || '';
     const sel = $('subDevice');
     const keep = sel.value;
     sel.innerHTML = '';
     for (const x of list) {
       const o = document.createElement('option');
       o.value = x.id;
-      o.textContent = (x.name || '（未命名）') + ' · ' + x.id;
+      o.textContent = (x.name || '（未命名）') + ' · ' + x.id + (localID && x.id === localID ? '（本机）' : '');
       sel.appendChild(o);
     }
     if (keep && list.some((x) => x.id === keep)) sel.value = keep;
+    else if (localID && list.some((x) => x.id === localID)) sel.value = localID;
     if (list.length) await loadSubscriptions();
     else $('subscriptions').innerHTML = empty('没有可用设备。');
   } catch (e) {
