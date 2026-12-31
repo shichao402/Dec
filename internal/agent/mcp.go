@@ -109,7 +109,7 @@ func registerTools(srv *mcp.Server, opts MCPServer) {
 	addTool(srv, toolListProjects(), opts)
 	addTool(srv, toolPutProject(), opts)
 	addTool(srv, toolDeleteProject(), opts)
-	addTool(srv, toolListSubscriptions(), opts)
+	addTool(srv, toolListSubscriptions(opts), opts)
 	addTool(srv, toolSetSubscriptions(), opts)
 }
 
@@ -610,17 +610,63 @@ func toolDeleteProject() toolSpec {
 	}
 }
 
-func toolListSubscriptions() toolSpec {
+func toolListSubscriptions(opts MCPServer) toolSpec {
 	return toolSpec{
-		method: proto.MethodProjects,
+		method: proto.MethodDevices,
 		tool: &mcp.Tool{
 			Name: "dec_list_subscriptions",
-			Description: "查看当前设备消费了哪些 bundle（用户平面订阅）。" +
-				"返回值与 dec_list_projects 相同：订阅是按设备记录的，项目登记只是它的消费方。只读，无副作用。",
+			Description: "查看各未吊销设备的用户平面订阅（id、name、is_current 本机标记与 user_bundles 列表），" +
+				"不含设备证书、在线状态或凭据落点等管理信息。" +
+				"调用 dec_set_subscriptions 整体替换前，先用它读取现有 user_bundles 全集避免误删。只读，无副作用。",
 			InputSchema: objectSchema(map[string]any{}),
 		},
 		build: emptyPayload,
+		post: func(out json.RawMessage) (json.RawMessage, error) {
+			return deviceSubscriptions(out, opts.Status)
+		},
 	}
+}
+
+func deviceSubscriptions(out json.RawMessage, statusFn func() Status) (json.RawMessage, error) {
+	var in struct {
+		Devices []proto.DeviceInfo `json:"devices"`
+	}
+	if err := json.Unmarshal(out, &in); err != nil {
+		return nil, err
+	}
+	currentID := ""
+	if statusFn != nil {
+		currentID = statusFn().DeviceID
+	}
+	type item struct {
+		ID          string   `json:"id"`
+		Name        string   `json:"name"`
+		IsCurrent   bool     `json:"is_current"`
+		UserBundles []string `json:"user_bundles"`
+	}
+	resp := struct {
+		CurrentDeviceID string `json:"current_device_id,omitempty"`
+		Devices         []item `json:"devices"`
+	}{
+		CurrentDeviceID: currentID,
+		Devices:         make([]item, 0, len(in.Devices)),
+	}
+	for _, d := range in.Devices {
+		if d.Revoked {
+			continue
+		}
+		bundles := d.UserBundles
+		if bundles == nil {
+			bundles = []string{}
+		}
+		resp.Devices = append(resp.Devices, item{
+			ID:          d.ID,
+			Name:        d.Name,
+			IsCurrent:   currentID != "" && d.ID == currentID,
+			UserBundles: bundles,
+		})
+	}
+	return json.Marshal(resp)
 }
 
 func toolSetSubscriptions() toolSpec {
@@ -630,7 +676,8 @@ func toolSetSubscriptions() toolSpec {
 			Name: "dec_set_subscriptions",
 			Description: "整体替换某台设备的用户平面订阅。副作用：立即提交并推送给该设备，" +
 				"只接受用户平面的 bundle，退订后设备于下次同步清理未被修改的托管副本。" +
-				"语义是整体替换：没列出来的 bundle 等于退订。",
+				"语义是整体替换：没列出来的 bundle 等于退订。" +
+				"修改前先用 dec_list_subscriptions 读取现有 user_bundles 全集。",
 			InputSchema: objectSchema(map[string]any{
 				"device_id": strProp("要修改订阅的设备 ID"),
 				"bundles":   arrProp("订阅的 bundle 名称全集，整体替换；空数组表示清空订阅", map[string]any{"type": "string"}),

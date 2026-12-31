@@ -1,8 +1,14 @@
 package cloudsvc
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/shichao402/Dec/internal/agent"
 	"github.com/shichao402/Dec/internal/proto"
 )
 
@@ -240,5 +246,99 @@ func TestAdminCanRollbackPermissionShape(t *testing.T) {
 	resp := h.postTLS(req, cert)
 	if resp.Code == proto.ErrForbidden {
 		t.Fatalf("管理面回滚不应被权限挡住: %s", resp.Error)
+	}
+}
+
+// TestMCPCanListSubscriptions 验证 MCP 通过 dec_list_subscriptions 能读到
+// 各未吊销设备的用户平面订阅与本机标记，并排除已吊销设备。
+func TestMCPCanListSubscriptions(t *testing.T) {
+	h := newHarness(t, "1.0.0")
+	certA := h.registerDevice("dev-a", "MacBook")
+	h.registerDevice("dev-b", "NUC")
+	h.registerDevice("dev-c", "OldLaptop")
+
+	if resp := h.postTLS(mcpRequest(t, proto.MethodSetSubscriptions, &proto.SetSubscriptionsRequest{
+		DeviceID: "dev-a",
+		Bundles:  []string{"woa"},
+	}), certA); !resp.OK {
+		t.Fatalf("设置 dev-a 订阅失败: %s", resp.Error)
+	}
+	if resp := h.postTLS(adminRequest(t, proto.MethodSetSubscriptions, &proto.SetSubscriptionsRequest{
+		DeviceID: "dev-b",
+		Bundles:  []string{"common"},
+	}), certA); !resp.OK {
+		t.Fatalf("设置 dev-b 订阅失败: %s", resp.Error)
+	}
+	if resp := h.postTLS(adminRequest(t, proto.MethodRevokeDevice, &proto.RevokeRequest{
+		DeviceID: "dev-c",
+	}), certA); !resp.OK {
+		t.Fatalf("吊销 dev-c 失败: %s", resp.Error)
+	}
+
+	srv := agent.NewMCPServer(agent.MCPServer{
+		Status: func() agent.Status {
+			return agent.Status{DeviceID: "dev-a", Version: "1.0.0", Aligned: true}
+		},
+		Call: func(_ context.Context, method proto.Method, payload json.RawMessage) (json.RawMessage, error) {
+			r := h.postTLS(&proto.Request{
+				ID:       "mcp-list-subs",
+				Protocol: proto.Version,
+				Method:   method,
+				Source:   proto.SourceMCP,
+				Payload:  payload,
+			}, certA)
+			if !r.OK {
+				return nil, fmt.Errorf("MCP cloud request %s: %s", method, r.Error)
+			}
+			return r.Payload, nil
+		},
+	})
+	a, b := mcp.NewInMemoryTransports()
+	serverSession, err := srv.Connect(t.Context(), a, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = serverSession.Close() })
+	client := mcp.NewClient(&mcp.Implementation{Name: "perm-test", Version: "1.0.0"}, nil)
+	conn, err := client.Connect(t.Context(), b, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	res, err := conn.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "dec_list_subscriptions",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("调用 dec_list_subscriptions 失败: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("dec_list_subscriptions 返回错误: %+v", res.Content)
+	}
+	text := res.Content[0].(*mcp.TextContent).Text
+	var out struct {
+		CurrentDeviceID string `json:"current_device_id"`
+		Devices         []struct {
+			ID          string   `json:"id"`
+			Name        string   `json:"name"`
+			IsCurrent   bool     `json:"is_current"`
+			UserBundles []string `json:"user_bundles"`
+		} `json:"devices"`
+	}
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		t.Fatalf("返回非法 JSON: %v\n%s", err, text)
+	}
+	if out.CurrentDeviceID != "dev-a" {
+		t.Fatalf("current_device_id=%q，期望 dev-a", out.CurrentDeviceID)
+	}
+	if len(out.Devices) != 2 {
+		t.Fatalf("应返回 2 台未吊销设备，实际 %+v", out.Devices)
+	}
+	if out.Devices[0].ID != "dev-a" || !out.Devices[0].IsCurrent || len(out.Devices[0].UserBundles) != 1 || out.Devices[0].UserBundles[0] != "woa" {
+		t.Fatalf("dev-a 订阅不符: %+v", out.Devices[0])
+	}
+	if out.Devices[1].ID != "dev-b" || out.Devices[1].IsCurrent || len(out.Devices[1].UserBundles) != 1 || out.Devices[1].UserBundles[0] != "common" {
+		t.Fatalf("dev-b 订阅不符: %+v", out.Devices[1])
 	}
 }

@@ -159,6 +159,9 @@ func (r *runner) run(ctx context.Context) error {
 	if err := r.checkReadAsset(ctx); err != nil {
 		return err
 	}
+	if err := r.checkListSubscriptions(ctx); err != nil {
+		return err
+	}
 	if err := r.checkWriteAndLand(ctx); err != nil {
 		return err
 	}
@@ -503,6 +506,72 @@ func (r *runner) checkReadAsset(ctx context.Context) error {
 		}
 	}
 	r.step("读取资产", true, fmt.Sprintf("%s：%d 个文件", target, len(files)))
+	return nil
+}
+
+// checkListSubscriptions 确认 dec_list_subscriptions 返回设备级用户平面订阅。
+func (r *runner) checkListSubscriptions(ctx context.Context) error {
+	out, errMsg := r.callTool(ctx, "dec_list_subscriptions", map[string]any{})
+	if errMsg != "" {
+		r.step("dec_list_subscriptions", false, errMsg)
+		return errors.New("dec_list_subscriptions 失败：" + errMsg)
+	}
+	devices, ok := out["devices"].([]any)
+	if !ok {
+		r.step("dec_list_subscriptions", false, "返回值缺少 devices 数组")
+		return errors.New("dec_list_subscriptions 返回值缺少 devices 数组")
+	}
+	if curID, exists := out["current_device_id"]; exists && curID != nil {
+		s, ok := curID.(string)
+		if !ok || (s != "" && r.deviceID != "" && s != r.deviceID) {
+			r.step("dec_list_subscriptions", false, fmt.Sprintf("current_device_id=%v 与本机 %s 不一致", curID, r.deviceID))
+			return errors.New("dec_list_subscriptions current_device_id 不匹配")
+		}
+	}
+	foundCurrent := false
+	for _, raw := range devices {
+		d, ok := raw.(map[string]any)
+		if !ok {
+			r.step("dec_list_subscriptions", false, "devices 元素不是对象")
+			return errors.New("dec_list_subscriptions devices 元素不是对象")
+		}
+		id, ok := d["id"].(string)
+		if !ok || id == "" {
+			r.step("dec_list_subscriptions", false, "设备缺少有效 id")
+			return errors.New("dec_list_subscriptions 设备缺少有效 id")
+		}
+		if _, ok := d["name"].(string); !ok {
+			r.step("dec_list_subscriptions", false, fmt.Sprintf("设备 %s 缺少 name 字符串", id))
+			return errors.New("dec_list_subscriptions 设备缺少 name")
+		}
+		isCurrent, ok := d["is_current"].(bool)
+		if !ok {
+			r.step("dec_list_subscriptions", false, fmt.Sprintf("设备 %s 缺少 is_current 布尔值", id))
+			return errors.New("dec_list_subscriptions 设备缺少 is_current")
+		}
+		if _, ok := d["user_bundles"].([]any); !ok {
+			r.step("dec_list_subscriptions", false, fmt.Sprintf("设备 %s 缺少 user_bundles 数组", id))
+			return errors.New("dec_list_subscriptions 设备缺少 user_bundles 数组")
+		}
+		for _, forbidden := range []string{"revoked", "cert_not_after", "credentials", "roots"} {
+			if _, leaked := d[forbidden]; leaked {
+				r.step("dec_list_subscriptions", false, fmt.Sprintf("设备 %s 不应包含管理字段 %s", id, forbidden))
+				return fmt.Errorf("dec_list_subscriptions 泄露管理字段 %s", forbidden)
+			}
+		}
+		if isCurrent {
+			if id != r.deviceID || foundCurrent {
+				r.step("dec_list_subscriptions", false, fmt.Sprintf("is_current 标记异常：id=%s 本机=%s", id, r.deviceID))
+				return errors.New("dec_list_subscriptions is_current 标记异常")
+			}
+			foundCurrent = true
+		}
+	}
+	if r.deviceID != "" && !foundCurrent {
+		r.step("dec_list_subscriptions", false, fmt.Sprintf("devices 中未找到标记为本机的 %s", r.deviceID))
+		return errors.New("dec_list_subscriptions 未包含本机设备")
+	}
+	r.step("dec_list_subscriptions", true, fmt.Sprintf("%d 台未吊销设备", len(devices)))
 	return nil
 }
 

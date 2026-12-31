@@ -562,3 +562,152 @@ func TestMCPReadAssetReturnsText(t *testing.T) {
 		t.Fatalf("二进制应保留 base64 并标注：%+v", out.Files[1])
 	}
 }
+
+// TestMCPListSubscriptionsReturnsDeviceSubscriptions 验证 dec_list_subscriptions 返回
+// 未吊销设备的订阅信息（含本机标记），且不泄露管理字段。
+func TestMCPListSubscriptionsReturnsDeviceSubscriptions(t *testing.T) {
+	raw, err := json.Marshal(struct {
+		Devices []proto.DeviceInfo `json:"devices"`
+	}{
+		Devices: []proto.DeviceInfo{
+			{
+				ID:          "dev-a",
+				Name:        "MacBook",
+				Revoked:     false,
+				UserBundles: []string{"my-skills", "orcline"},
+				Online:      true,
+				Drift:       2,
+				Roots:       []string{"ssh"},
+				Credentials: []proto.CredentialSlot{{ID: "secret:x", Status: proto.SlotLanded}},
+			},
+			{
+				ID:          "dev-b",
+				Name:        "LinuxBox",
+				Revoked:     false,
+				UserBundles: nil,
+			},
+			{
+				ID:          "dev-revoked",
+				Name:        "OldMac",
+				Revoked:     true,
+				UserBundles: []string{"stale"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloud := &fakeCloud{
+		reply: map[proto.Method]func(json.RawMessage) (json.RawMessage, error){
+			proto.MethodDevices: func(json.RawMessage) (json.RawMessage, error) {
+				return raw, nil
+			},
+		},
+	}
+	session := newTestSession(t, MCPServer{
+		Call:   cloud.call,
+		Status: func() Status { return Status{DeviceID: "dev-b", Version: "v1.0.0", Aligned: true} },
+	})
+	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "dec_list_subscriptions",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("调用失败: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("工具返回错误: %s", contentText(res))
+	}
+	if res.StructuredContent == nil {
+		t.Fatal("缺少 StructuredContent")
+	}
+
+	calls := cloud.recorded()
+	if len(calls) != 1 || calls[0].Method != proto.MethodDevices {
+		t.Fatalf("应转发 1 次 devices，实际 %+v", calls)
+	}
+
+	text := contentText(res)
+	if !strings.Contains(text, `"user_bundles":[]`) {
+		t.Fatalf("空订阅应序列化为 [] 而非 null 或省略: %s", text)
+	}
+	for _, forbidden := range []string{"cert_not_after", "credentials", "roots", "drift", "revoked", "online"} {
+		if strings.Contains(text, `"`+forbidden+`"`) {
+			t.Fatalf("返回值不应包含管理字段 %q: %s", forbidden, text)
+		}
+	}
+
+	var out struct {
+		CurrentDeviceID string `json:"current_device_id"`
+		Devices         []struct {
+			ID          string   `json:"id"`
+			Name        string   `json:"name"`
+			IsCurrent   bool     `json:"is_current"`
+			UserBundles []string `json:"user_bundles"`
+		} `json:"devices"`
+	}
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		t.Fatalf("返回非法 JSON: %v\n%s", err, text)
+	}
+	if out.CurrentDeviceID != "dev-b" {
+		t.Fatalf("current_device_id=%q，期望 dev-b", out.CurrentDeviceID)
+	}
+	if len(out.Devices) != 2 {
+		t.Fatalf("应只返回 2 台未吊销设备，实际 %+v", out.Devices)
+	}
+	a, b := out.Devices[0], out.Devices[1]
+	if a.ID != "dev-a" || a.Name != "MacBook" || a.IsCurrent || len(a.UserBundles) != 2 || a.UserBundles[0] != "my-skills" || a.UserBundles[1] != "orcline" {
+		t.Fatalf("dev-a 字段不符: %+v", a)
+	}
+	if b.ID != "dev-b" || b.Name != "LinuxBox" || !b.IsCurrent || b.UserBundles == nil || len(b.UserBundles) != 0 {
+		t.Fatalf("dev-b 字段不符: %+v", b)
+	}
+}
+
+// TestMCPListSubscriptionsWithoutStatus 验证没有 Status 回调时不误标任何设备为本机。
+func TestMCPListSubscriptionsWithoutStatus(t *testing.T) {
+	raw, err := json.Marshal(struct {
+		Devices []proto.DeviceInfo `json:"devices"`
+	}{
+		Devices: []proto.DeviceInfo{
+			{ID: "dev-a", Name: "MacBook", UserBundles: []string{"a"}},
+			{ID: "", Name: "EmptyID"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloud := &fakeCloud{
+		reply: map[proto.Method]func(json.RawMessage) (json.RawMessage, error){
+			proto.MethodDevices: func(json.RawMessage) (json.RawMessage, error) {
+				return raw, nil
+			},
+		},
+	}
+	session := newTestSession(t, MCPServer{Call: cloud.call})
+	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "dec_list_subscriptions",
+		Arguments: map[string]any{},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("调用失败: %v %s", err, contentText(res))
+	}
+	var out struct {
+		CurrentDeviceID string `json:"current_device_id"`
+		Devices         []struct {
+			ID        string `json:"id"`
+			IsCurrent bool   `json:"is_current"`
+		} `json:"devices"`
+	}
+	if err := json.Unmarshal([]byte(contentText(res)), &out); err != nil {
+		t.Fatalf("返回非法 JSON: %v", err)
+	}
+	if out.CurrentDeviceID != "" {
+		t.Fatalf("无 Status 时不应返回 current_device_id，实际 %q", out.CurrentDeviceID)
+	}
+	for _, d := range out.Devices {
+		if d.IsCurrent {
+			t.Fatalf("无 Status 时不应标记任何设备为本机: %+v", d)
+		}
+	}
+}

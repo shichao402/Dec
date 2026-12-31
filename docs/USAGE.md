@@ -196,7 +196,7 @@ dec-agent mcp-config
 | `dec_list_projects` | 列出项目登记 | 无 |
 | `dec_put_project` | 新增或修改项目登记 | 进审计 |
 | `dec_delete_project` | 删除项目登记 | 进审计 |
-| `dec_list_subscriptions` | 查看设备订阅了哪些 bundle | 无 |
+| `dec_list_subscriptions` | 查看各未吊销设备的用户平面订阅（`id`、`name`、`is_current` 本机标记与 `user_bundles` 列表） | 无 |
 | `dec_set_subscriptions` | 整体替换设备订阅（只能改本机设备） | 立即推送 |
 
 `dec_status` 返回的是对外可见状态，不含根密钥 ID、初始化入口开关这类服务端内部信息，也不含 revision。要看 revision 用 `dec_list_assets` 或 `dec_read_asset`。
