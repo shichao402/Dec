@@ -2,13 +2,21 @@ package cloudsvc
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/shichao402/Dec/internal/agent"
+	"github.com/shichao402/Dec/internal/cloud/audit"
+	"github.com/shichao402/Dec/internal/cloud/ssot"
 	"github.com/shichao402/Dec/internal/proto"
 )
 
@@ -18,7 +26,7 @@ import (
 //   1. 可以写资产与密钥
 //   2. 可以列元数据
 //   3. 读不到密钥明文
-//   4. 管不了设备（登记、吊销、改类型、改订阅）
+//   4. 管不了设备（登记、吊销、改类型）
 //   5. 不能回滚
 //   6. 不能轮换根密钥
 //
@@ -189,23 +197,133 @@ func TestMCPCanSetOwnSubscriptions(t *testing.T) {
 	}
 }
 
-// TestMCPCannotSetOtherDeviceSubscriptions 验证 MCP 改不了别的设备的订阅。
-//
-// 跨设备修改是真正的设备管理：一条提示注入不该能把另一台机器的订阅换掉。
-func TestMCPCannotSetOtherDeviceSubscriptions(t *testing.T) {
+// TestMCPCanSetOtherDeviceSubscriptions 验证来自「我的设备」的 MCP 来源
+// 可以调整同账号下任意未吊销设备的用户平面订阅（与管理面保持一致），
+// 同时保留吊销设备、分发平面、非法 bundle 名、不存在设备与只接收设备校验及审计留痕。
+func TestMCPCanSetOtherDeviceSubscriptions(t *testing.T) {
 	h := newHarness(t, "1.0.0")
-	cert := h.registerDevice("dev-a", "MacBook")
+	certA := h.registerDevice("dev-a", "MacBook")
 	h.registerDevice("dev-b", "NUC")
+	h.registerDevice("dev-revoked", "OldLaptop")
 
+	if resp := h.postTLS(adminRequest(t, proto.MethodRevokeDevice, &proto.RevokeRequest{
+		DeviceID: "dev-revoked",
+	}), certA); !resp.OK {
+		t.Fatalf("吊销 dev-revoked 失败: %s", resp.Error)
+	}
+	if resp := h.postTLS(mcpRequest(t, proto.MethodWriteAsset, &proto.AssetPayload{
+		Bundle: "proj-only", Scope: "project",
+		Items: []proto.AssetItem{
+			{Path: "rules/p.md", Content: []byte("project rule")},
+		},
+		Message: "新增项目平面测试 bundle",
+	}), certA); !resp.OK {
+		t.Fatalf("准备项目平面 bundle 失败: %s", resp.Error)
+	}
+
+	// 1. 允许跨设备修改未吊销设备的 user_bundles，并写入 SSOT 与审计日志。
 	resp := h.postTLS(mcpRequest(t, proto.MethodSetSubscriptions, &proto.SetSubscriptionsRequest{
 		DeviceID: "dev-b",
 		Bundles:  []string{"woa"},
-	}), cert)
-	if resp.OK {
-		t.Fatal("MCP 来源不应修改其它设备的订阅")
+	}), certA)
+	if !resp.OK {
+		t.Fatalf("MCP 应能修改其它未吊销设备的订阅，实际失败: %s", resp.Error)
 	}
-	if resp.Code != proto.ErrForbidden {
-		t.Fatalf("错误码为 %q，期望 forbidden", resp.Code)
+	devB, err := h.srv.reg.Device("dev-b")
+	if err != nil {
+		t.Fatalf("读取 dev-b 失败: %v", err)
+	}
+	if len(devB.UserBundles) != 1 || devB.UserBundles[0] != "woa" {
+		t.Fatalf("dev-b 订阅未持久化: %+v", devB.UserBundles)
+	}
+	entries, err := h.srv.Audit().Read(time.Now().UTC())
+	if err != nil {
+		t.Fatalf("读取审计日志失败: %v", err)
+	}
+	foundAudit := false
+	for _, it := range entries {
+		if it.Event == audit.EventProject &&
+			it.DeviceID == "dev-a" &&
+			it.Source == string(proto.SourceMCP) &&
+			it.Subject == "dev-b" &&
+			it.OK &&
+			strings.Contains(it.Detail, "woa") {
+			foundAudit = true
+			break
+		}
+	}
+	if !foundAudit {
+		t.Fatalf("未找到跨设备 set_subscriptions 审计记录: %+v", entries)
+	}
+
+	// 2. 已吊销目标设备必须拒绝。
+	resp = h.postTLS(mcpRequest(t, proto.MethodSetSubscriptions, &proto.SetSubscriptionsRequest{
+		DeviceID: "dev-revoked",
+		Bundles:  []string{"woa"},
+	}), certA)
+	if resp.OK || resp.Code != proto.ErrInvalid {
+		t.Fatalf("修改已吊销设备订阅应返回 invalid，实际 ok=%v code=%q err=%s", resp.OK, resp.Code, resp.Error)
+	}
+
+	// 3. project 平面 bundle 必须拒绝。
+	resp = h.postTLS(mcpRequest(t, proto.MethodSetSubscriptions, &proto.SetSubscriptionsRequest{
+		DeviceID: "dev-b",
+		Bundles:  []string{"proj-only"},
+	}), certA)
+	if resp.OK || resp.Code != proto.ErrInvalid {
+		t.Fatalf("订阅 project 平面 bundle 应返回 invalid，实际 ok=%v code=%q err=%s", resp.OK, resp.Code, resp.Error)
+	}
+
+	// 4. 非法 bundle 名必须拒绝。
+	for _, bad := range []string{"../bad", "_cloud"} {
+		resp = h.postTLS(mcpRequest(t, proto.MethodSetSubscriptions, &proto.SetSubscriptionsRequest{
+			DeviceID: "dev-b",
+			Bundles:  []string{bad},
+		}), certA)
+		if resp.OK || resp.Code != proto.ErrInvalid {
+			t.Fatalf("非法 bundle %q 应返回 invalid，实际 ok=%v code=%q err=%s", bad, resp.OK, resp.Code, resp.Error)
+		}
+	}
+
+	// 5. 不存在的目标设备必须返回 not_found。
+	resp = h.postTLS(mcpRequest(t, proto.MethodSetSubscriptions, &proto.SetSubscriptionsRequest{
+		DeviceID: "dev-missing",
+		Bundles:  []string{"woa"},
+	}), certA)
+	if resp.OK || resp.Code != proto.ErrNotFound {
+		t.Fatalf("不存在设备应返回 not_found，实际 ok=%v code=%q err=%s", resp.OK, resp.Code, resp.Error)
+	}
+
+	// 6. 只接收设备（receiver）的 MCP 来源仍不能修改其它设备的订阅。
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("生成设备密钥失败: %v", err)
+	}
+	issued, err := h.srv.boot.CurrentCA().SignDevice("dev-recv", &key.PublicKey, time.Now().Add(24*time.Hour))
+	if err != nil {
+		t.Fatalf("签发设备证书失败: %v", err)
+	}
+	if err := h.srv.reg.Add(ssot.Device{
+		ID:           "dev-recv",
+		Name:         "Receiver",
+		Kind:         ssot.DeviceReceiver,
+		OS:           "linux",
+		Arch:         "amd64",
+		CertSerial:   issued.Serial,
+		CertNotAfter: issued.NotAfter,
+	}, ssot.Author{Name: "test", Email: "test@dec.local", Source: "admin"}); err != nil {
+		t.Fatalf("登记只接收设备失败: %v", err)
+	}
+	certRecv := &tls.Certificate{
+		Certificate: [][]byte{mustParseDER(t, issued.CertPEM)},
+		PrivateKey:  key,
+	}
+	resp = h.postTLS(mcpRequest(t, proto.MethodSetSubscriptions, &proto.SetSubscriptionsRequest{
+		DeviceID: "dev-b",
+		Bundles:  []string{"woa"},
+	}), certRecv)
+	if resp.OK || resp.Code != proto.ErrForbidden {
+		t.Fatalf("只接收设备 MCP 修改其它设备订阅应返回 forbidden，实际 ok=%v code=%q err=%s", resp.OK, resp.Code, resp.Error)
 	}
 }
 

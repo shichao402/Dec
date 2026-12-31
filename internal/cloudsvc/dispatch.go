@@ -264,6 +264,8 @@ func failFromError(id string, err error) *proto.Response {
 		code = proto.ErrConflict
 	case errors.Is(err, ssot.ErrNotFound):
 		code = proto.ErrNotFound
+	case errors.Is(err, ssot.ErrInvalidName):
+		code = proto.ErrInvalid
 	case errors.Is(err, assets.ErrReadOnlyMirror):
 		code = proto.ErrForbidden
 	case errors.Is(err, assets.ErrInUse):
@@ -343,23 +345,22 @@ func requireMineDeviceAdmin(src proto.Source, dev ssot.Device) error {
 	return requireDeviceAdmin(src)
 }
 
-// requireDeviceSelfOrAdmin 检查来源能否修改指定设备的订阅。
+// requireSetSubscriptions 检查来源能否修改指定设备的用户平面订阅。
 //
-// 订阅列表只决定「这台设备自己消费哪些 bundle」，不涉及别的设备，也不涉及
-// 任何密钥，所以允许来自设备自身的 MCP / admin / hostcli 修改自己的订阅：
-// AI 帮用户把某个 bundle 加进本机订阅是日常用法，全拦住会让 dec_set_subscriptions
-// 这个工具变成永远调不通的摆设。
-//
-// 但跨设备一律拒绝：一条提示注入不该能把另一台机器的订阅改掉（吊销、改类型
-// 这类真正的设备管理仍然只走 requireDeviceAdmin）。
-func requireDeviceSelfOrAdmin(src proto.Source, dev ssot.Device, target string) error {
+// 管理面与 CLI 可调整任意未吊销设备；来自「我的设备」的 MCP 来源同样允许
+// 跨设备调整用户平面订阅（与 Web 管理面保持一致，仍受吊销设备与分发平面校验
+// 及审计约束）；只接收设备（receiver）不能通过 MCP 修改其它设备。
+func requireSetSubscriptions(src proto.Source, dev ssot.Device, target string) error {
 	if identity.CanManageDevices(src) {
+		return nil
+	}
+	if src == proto.SourceMCP && dev.Kind == ssot.DeviceMine {
 		return nil
 	}
 	if target != "" && target == dev.ID {
 		return nil
 	}
-	return fmt.Errorf("来源 %s 只能修改本机设备（%s）的订阅，不能修改 %q 的订阅", src, dev.ID, target)
+	return fmt.Errorf("来源 %s 不能修改 %q 的订阅", src, target)
 }
 
 // waitBudget 把请求里的等待秒数折算成时长，并夹到上限。

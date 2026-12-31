@@ -265,6 +265,9 @@ func (p *ProjectStore) SetSubscriptions(deviceID string, bundles []string, autho
 		if idx < 0 {
 			return "", fmt.Errorf("%w: 设备 %s", ssot.ErrNotFound, deviceID)
 		}
+		if table.Devices[idx].Revoked {
+			return "", fmt.Errorf("%w: 设备 %s 已吊销，不能修改订阅", ErrBadProject, deviceID)
+		}
 		if err := validateSubscriptions(tx, clean, table.Devices[idx].UserBundles, ssot.PlaneUser); err != nil {
 			return "", err
 		}

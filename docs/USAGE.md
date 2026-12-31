@@ -197,7 +197,7 @@ dec-agent mcp-config
 | `dec_put_project` | 新增或修改项目登记 | 进审计 |
 | `dec_delete_project` | 删除项目登记 | 进审计 |
 | `dec_list_subscriptions` | 查看各未吊销设备的用户平面订阅（`id`、`name`、`is_current` 本机标记与 `user_bundles` 列表） | 无 |
-| `dec_set_subscriptions` | 整体替换设备订阅（只能改本机设备） | 立即推送 |
+| `dec_set_subscriptions` | 整体替换指定未吊销设备的用户平面订阅（建议先用 `dec_list_subscriptions` 读取全集） | 立即推送 + 进审计 |
 
 `dec_status` 返回的是对外可见状态，不含根密钥 ID、初始化入口开关这类服务端内部信息，也不含 revision。要看 revision 用 `dec_list_assets` 或 `dec_read_asset`。
 
@@ -209,11 +209,10 @@ dec-agent mcp-config
 - 设备管理（登记、吊销、改设备类型）
 - 回滚到某个历史版本
 - 轮换根密钥
-- 修改**其他**设备的订阅
 
 代理里的工具清单只是减少误用的第一道门，真正的边界在服务端：即便有人绕过清单直接发请求，服务端也会按来源 `mcp` 拒绝这些操作。反过来说，写入是允许的——因为写入会进 git 历史、能再写一次覆盖，风险可控。
 
-订阅是唯一一处「设备管理」里放开给 MCP 的部分：订阅列表只决定这台设备自己消费哪些 bundle，不涉及别的设备也不涉及密钥，所以允许设备改自己的订阅（AI 帮你把某个 bundle 加进本机订阅是日常用法）。跨设备调 `dec_set_subscriptions` 会被拒。
+与 Web 管理面保持一致，来自「我的设备」（`mine`）的 MCP 来源可以通过 `dec_set_subscriptions` 调整同一账号下任意未吊销设备的用户平面订阅；服务端仍会校验目标设备未吊销、bundle 名称合法且属于用户平面，并写入 SSOT 提交与审计日志。只接收设备（`receiver`）不能跨设备修改订阅，登记、吊销、改设备类型、回滚与轮换根密钥仍一律拒绝。
 
 ---
 
