@@ -579,14 +579,9 @@ func (r *runner) checkListSubscriptions(ctx context.Context) error {
 func (r *runner) checkWriteAndLand(ctx context.Context) error {
 	r.section("三、写入与落地")
 
-	// 先登记一个临时项目，让条目落在项目平面而不是用户的 IDE 目录里。
-	// 这样验收不会改动用户真实的 skill/rule 文件。
-	if err := r.registerTempProject(ctx); err != nil {
-		return err
-	}
-
 	marker := fmt.Sprintf("dec acceptance %s", time.Now().UTC().Format(time.RFC3339Nano))
 	manifest := fmt.Sprintf(`name: %s
+scope: project
 items:
   - kind: rule
     path: acceptance.md
@@ -601,12 +596,19 @@ items:
 		},
 		"message": "验收：写入临时 bundle " + r.opts.Bundle,
 	}
+	// 先建 bundle 再订阅：服务端要求新订阅的 bundle 必须已存在。
 	if _, errMsg := r.callTool(ctx, "dec_write_asset", args); errMsg != "" {
 		r.step("写入临时 bundle", false, errMsg)
 		return errors.New("写入临时 bundle 失败：" + errMsg)
 	}
 	r.wrote = true
 	r.step("写入临时 bundle", true, r.opts.Bundle)
+
+	// 再登记一个临时项目，让条目落在项目平面而不是用户的 IDE 目录里。
+	// 这样验收不会改动用户真实的 skill/rule 文件。
+	if err := r.registerTempProject(ctx); err != nil {
+		return err
+	}
 
 	// 确认落地：等服务端把内容推到本机，读回文件比对 marker。
 	landed, err := r.waitForFile(ctx, marker)

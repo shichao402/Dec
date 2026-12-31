@@ -179,6 +179,20 @@ func TestMCPCannotManageDevices(t *testing.T) {
 	}
 }
 
+// seedUserBundle 写入一个最小用户平面 bundle 供订阅测试使用。
+func seedUserBundle(t *testing.T, h *harness, cert *tls.Certificate, bundle string) {
+	t.Helper()
+	if resp := h.postTLS(mcpRequest(t, proto.MethodWriteAsset, &proto.AssetPayload{
+		Bundle: bundle, Scope: "user",
+		Items: []proto.AssetItem{
+			{Path: "rules/" + bundle + ".md", Content: []byte("hello")},
+		},
+		Message: "新增用户平面测试 bundle " + bundle,
+	}), cert); !resp.OK {
+		t.Fatalf("准备用户平面 bundle %s 失败: %s", bundle, resp.Error)
+	}
+}
+
 // TestMCPCanSetOwnSubscriptions 验证 MCP 能改本机设备的订阅。
 //
 // 订阅列表只决定这台设备自己消费哪些 bundle，不涉及别的设备与任何密钥。
@@ -187,6 +201,7 @@ func TestMCPCannotManageDevices(t *testing.T) {
 func TestMCPCanSetOwnSubscriptions(t *testing.T) {
 	h := newHarness(t, "1.0.0")
 	cert := h.registerDevice("dev-a", "MacBook")
+	seedUserBundle(t, h, cert, "woa")
 
 	resp := h.postTLS(mcpRequest(t, proto.MethodSetSubscriptions, &proto.SetSubscriptionsRequest{
 		DeviceID: "dev-a",
@@ -199,12 +214,13 @@ func TestMCPCanSetOwnSubscriptions(t *testing.T) {
 
 // TestMCPCanSetOtherDeviceSubscriptions 验证来自「我的设备」的 MCP 来源
 // 可以调整同账号下任意未吊销设备的用户平面订阅（与管理面保持一致），
-// 同时保留吊销设备、分发平面、非法 bundle 名、不存在设备与只接收设备校验及审计留痕。
+// 同时保留吊销设备、分发平面、不存在 bundle、非法 bundle 名、不存在设备与只接收设备校验及审计留痕。
 func TestMCPCanSetOtherDeviceSubscriptions(t *testing.T) {
 	h := newHarness(t, "1.0.0")
 	certA := h.registerDevice("dev-a", "MacBook")
 	h.registerDevice("dev-b", "NUC")
 	h.registerDevice("dev-revoked", "OldLaptop")
+	seedUserBundle(t, h, certA, "woa")
 
 	if resp := h.postTLS(adminRequest(t, proto.MethodRevokeDevice, &proto.RevokeRequest{
 		DeviceID: "dev-revoked",
@@ -274,7 +290,16 @@ func TestMCPCanSetOtherDeviceSubscriptions(t *testing.T) {
 		t.Fatalf("订阅 project 平面 bundle 应返回 invalid，实际 ok=%v code=%q err=%s", resp.OK, resp.Code, resp.Error)
 	}
 
-	// 4. 非法 bundle 名必须拒绝。
+	// 4. 不存在（未知）bundle 必须拒绝。
+	resp = h.postTLS(mcpRequest(t, proto.MethodSetSubscriptions, &proto.SetSubscriptionsRequest{
+		DeviceID: "dev-b",
+		Bundles:  []string{"no-such-bundle"},
+	}), certA)
+	if resp.OK || resp.Code != proto.ErrInvalid {
+		t.Fatalf("订阅不存在的 bundle 应返回 invalid，实际 ok=%v code=%q err=%s", resp.OK, resp.Code, resp.Error)
+	}
+
+	// 5. 非法 bundle 名必须拒绝。
 	for _, bad := range []string{"../bad", "_cloud"} {
 		resp = h.postTLS(mcpRequest(t, proto.MethodSetSubscriptions, &proto.SetSubscriptionsRequest{
 			DeviceID: "dev-b",
@@ -374,6 +399,8 @@ func TestMCPCanListSubscriptions(t *testing.T) {
 	certA := h.registerDevice("dev-a", "MacBook")
 	h.registerDevice("dev-b", "NUC")
 	h.registerDevice("dev-c", "OldLaptop")
+	seedUserBundle(t, h, certA, "woa")
+	seedUserBundle(t, h, certA, "common")
 
 	if resp := h.postTLS(mcpRequest(t, proto.MethodSetSubscriptions, &proto.SetSubscriptionsRequest{
 		DeviceID: "dev-a",

@@ -282,7 +282,7 @@ func (p *ProjectStore) SetSubscriptions(deviceID string, bundles []string, autho
 }
 
 // Existing legacy references may be saved unchanged while users review them.
-// New subscriptions may only target a plane supported by the bundle.
+// New subscriptions must target an existing bundle whose scope matches the plane.
 func validateSubscriptions(tx *ssot.Tx, bundles, old []string, plane ssot.Plane) error {
 	for _, bundle := range bundles {
 		if slices.Contains(old, bundle) {
@@ -290,7 +290,7 @@ func validateSubscriptions(tx *ssot.Tx, bundles, old []string, plane ssot.Plane)
 		}
 		m, err := ssot.ReadYAML[ssot.BundleManifest](tx.Store(), ssot.AssetDir(bundle)+"/"+ssot.FileManifest)
 		if errors.Is(err, ssot.ErrNotFound) {
-			continue // preserve the existing pre-subscription contract
+			return fmt.Errorf("%w: bundle %q 不存在", ErrBadProject, bundle)
 		}
 		if err != nil {
 			return err
